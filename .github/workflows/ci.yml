@@ -7,6 +7,19 @@ on:
     branches: [ main, master ]
 
 jobs:
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run shellcheck on all scripts
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          scandir: './scripts'
+
   build-and-test:
     name: Build, Test, Lint
     runs-on: ubuntu-latest

@@ -603,3 +603,15 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 **Why:** The cited test did not prove the auth behavior because it uses `mock_all_auths`, so it cannot demonstrate that `upgrade()` rejects non-manager callers. The auth-rejection claim is instead backed by `test_real_example_target_upgrade_rejects_non_manager`, which runs without `mock_all_auths`.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 69 passed, 0 failed; `bash scripts/check_claims.sh` → OK.
+
+## 2025-01-17 — feature/msrv-ci-job
+
+### Changes
+
+**.github/workflows/ci.yml** — Added `msrv` CI job. The job installs Rust 1.88.0 (the version declared in `[workspace.package] rust-version`), runs `cargo build --workspace`, and runs `cargo test --workspace`. It fails if any crate or transitive dependency requires a newer Rust version, making MSRV compliance an explicit, documented contract rather than an accidental property of the existing job.
+
+**Why:** `Cargo.toml` declares `rust-version = "1.88.0"` to signal the minimum supported Rust version, but no CI job was dedicated to verifying this claim. The existing `build-and-test` job also uses 1.88.0, so they currently test the same version. A dedicated MSRV job makes the intent explicit and will catch regressions immediately if a future dependency bump raises the minimum Rust requirement.
+
+**Test results:** `cargo build --workspace` and `cargo test --workspace` both pass on Rust 1.88.0 (same toolchain as the main CI job). `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean.
+
+Closes #149

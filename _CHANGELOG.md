@@ -727,3 +727,27 @@ easier to maintain when new states are added.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+---
+
+## 2025-01-15 — docs/pre-commit-hooks
+
+### Changes
+
+**docs/pre-commit.md** (new file)
+- Lists every hook configured in `.pre-commit-config.yaml` with its purpose.
+- `pre-commit-hooks` section: table of six hooks (trailing-whitespace, end-of-file-fixer, check-yaml, check-toml, check-merge-conflict, check-added-large-files) with descriptions.
+- Local hooks section: table of two hooks (cargo-fmt, cargo-clippy) mapping each to its command and trigger.
+- Installation: `pip install pre-commit` then `pre-commit install`.
+- Manual run: `pre-commit run --all-files` and per-hook variants.
+- Updating hook revisions with `pre-commit autoupdate`.
+- Escape hatch (`git commit --no-verify`) with a warning not to use it habitually.
+- Relationship to CI: table mapping each local hook to its CI equivalent.
+
+**CONTRIBUTING.md** — Added "Pre-commit hooks" section before "How Can I Contribute?" with the three commands (`pip install pre-commit`, `pre-commit install`, `pre-commit run --all-files`) and a link to `docs/pre-commit.md`.
+
+**Why:** The repository had a `.pre-commit-config.yaml` but no documentation explained what hooks were configured or how to install them. Issue #162 requested documentation matching the actual config content, covering installation, manual execution, and each hook's purpose. Contributors installing pre-commit reduces CI noise from trivial formatting and lint failures.
+
+**BREAKING:** None. Documentation changes only; no contract source changes.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. Closes #162.
+

@@ -696,3 +696,35 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+
+---
+
+## 2025-01-27 — feature/proposal-status-script (closes #169)
+
+### Changes
+
+**scripts/proposal_status.sh** (new file)
+- Accepts `--manager`, `--network`, `--proposal-id`, and `--help`.
+- Falls back to `MANAGER_ID` / `NETWORK` from `.env` via `common.sh`.
+- Calls `stellar contract invoke … get_proposal` and formats the JSON response
+  into a readable summary table: status, proposer, description, target,
+  WASM hash, voting deadline, timelock ledger, YES / NO counts, total votes,
+  and YES percentage.
+- Uses `jq` for field extraction when available; falls back to `grep -oP`
+  when `jq` is absent.
+- Exits non-zero if `--manager` or `--proposal-id` is missing, or if the
+  `stellar` CLI call fails.
+- Includes `--help` with usage, options, and examples.
+
+**scripts/common.sh** (new file, also introduced in #172)
+- Included here so this branch is self-contained.
+
+**Why:** The raw JSON output of `get_proposal` is hard to read in a terminal.
+A script that labels every field, computes totals, and flags the voting /
+timelock deadlines saves users from manually parsing JSON on every status check.
+
+**BREAKING:** None.
+
+**Test results:** `bash -n scripts/proposal_status.sh` → syntax OK;
+`bash scripts/proposal_status.sh --help` → prints usage and exits 0;
+`bash scripts/proposal_status.sh` → exits 1 with clear error message.

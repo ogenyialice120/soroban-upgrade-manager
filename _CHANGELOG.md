@@ -1207,3 +1207,21 @@ Closes #51
 **Why:** The minimum legal values for `voting_period` and `timelock_delay` are both 1 ledger, and no test previously exercised the full propose → vote → finalize → execute lifecycle at these minimum boundaries. Off-by-one regressions in `<=`, `>`, `<`, or `>=` checks can manifest specifically at minimum values. No non-test code was changed.
 
 **Test results:** `cargo fmt --all -- --check` clean.
+
+## 2026-12-17 — feature/github-templates (PR closes #156)
+
+### Changes
+
+**.github/ISSUE_TEMPLATE/bug_report.md** — New file. GitHub issue template for bug reports. Front matter sets `name: Bug report`, `about`, `labels: bug`, and a prefilled `title`. Body sections: Summary, Reproduction steps, Expected behavior, Actual behavior, Environment table (Rust version, Stellar CLI version, network, OS), Additional context.
+
+**.github/ISSUE_TEMPLATE/feature_request.md** — New file. GitHub issue template for feature requests. Front matter sets `name: Feature request`, `about`, `labels: enhancement`, and a prefilled `title`. Body sections: Summary, Motivation, Proposed approach, Alternatives considered, Additional context.
+
+**.github/PULL_REQUEST_TEMPLATE.md** — New file. GitHub PR template (plain markdown, no front matter). Sections: Summary of changes, Related issue (with `Closes #` placeholder), Test results (with the three required commands from CONTRIBUTING.md in a fenced block), Changelog entry confirmation checkbox.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** The repo had no issue or PR templates. Without templates, bug reports omit reproduction steps and environment details, and PRs omit related issue links and changelog confirmations. The templates mirror the guidelines already described in CONTRIBUTING.md.
+
+**BREAKING:** None.
+
+**Test results:** N/A — documentation files only; no code changes.

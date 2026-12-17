@@ -727,3 +727,30 @@ easier to maintain when new states are added.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+---
+
+## 2025-01-15 — test/proptest-validate-config
+
+### Changes
+
+**contracts/upgrade-manager/Cargo.toml** — Added `proptest = "1.4"` to `[dev-dependencies]`.
+
+**contracts/upgrade-manager/src/test.rs** — Added `validate_config_proptest` module at the end of the test file with 8 property-based tests (runs at 256 cases each):
+
+- `test_validate_config_accepts_iff_all_fields_valid` — generates random u32 tuples over the full u32 range; asserts `validate_config` returns `Ok` iff `voting_period >= 1 && timelock_delay >= 1 && quorum >= 1 && (1..=100).contains(&approval_threshold_pct)` and `Err` otherwise.
+- `test_validate_config_valid_range_always_ok` — restricts all fields to valid ranges; asserts `Ok` for every generated input.
+- `test_validate_config_zero_voting_period_always_rejected` — `voting_period = 0`, other fields valid; asserts `Err(InvalidVotingPeriod)`.
+- `test_validate_config_zero_timelock_always_rejected` — `timelock_delay = 0`, other fields valid; asserts `Err(InvalidTimelockDelay)`.
+- `test_validate_config_zero_quorum_always_rejected` — `quorum = 0`, other fields valid; asserts `Err(InvalidQuorum)`.
+- `test_validate_config_zero_threshold_always_rejected` — `approval_threshold_pct = 0`, other fields valid; asserts `Err(InvalidThreshold)`.
+- `test_validate_config_threshold_above_100_always_rejected` — `approval_threshold_pct` in `101..=u32::MAX`; asserts `Err(InvalidThreshold)`.
+- `test_validate_config_voting_period_checked_first` — `voting_period = 0`, all other fields random; asserts `Err(InvalidVotingPeriod)` regardless of other values (documents check order).
+
+No real failures were found. Every case that should pass passed and every case that should fail failed with the correct error variant. No bug issue is required.
+
+**Why:** `validate_config` has four parameters with boundary conditions that unit tests cover only at specific values. Property-based testing with proptest generates random combinations across the full u32 space, finding edge cases that hand-written unit tests would miss. Issue #203 required at least 256 cases per test; each test is configured with `ProptestConfig::with_cases(256)`.
+
+**BREAKING:** None. Dev-dependency addition and new tests only; no contract source changes.
+
+**Test results:** `cargo fmt --all -- --check` → clean; `cargo clippy --workspace --all-targets -- -D warnings` → clean; `cargo test --workspace` → 92 passed, 0 failed. Closes #203.
+

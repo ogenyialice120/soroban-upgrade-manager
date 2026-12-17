@@ -1208,20 +1208,16 @@ Closes #51
 
 **Test results:** `cargo fmt --all -- --check` clean.
 
-## 2026-12-17 — feature/github-templates (PR closes #156)
+## 2026-12-17 — feature/dependabot-config (PR closes #157)
 
 ### Changes
 
-**.github/ISSUE_TEMPLATE/bug_report.md** — New file. GitHub issue template for bug reports. Front matter sets `name: Bug report`, `about`, `labels: bug`, and a prefilled `title`. Body sections: Summary, Reproduction steps, Expected behavior, Actual behavior, Environment table (Rust version, Stellar CLI version, network, OS), Additional context.
-
-**.github/ISSUE_TEMPLATE/feature_request.md** — New file. GitHub issue template for feature requests. Front matter sets `name: Feature request`, `about`, `labels: enhancement`, and a prefilled `title`. Body sections: Summary, Motivation, Proposed approach, Alternatives considered, Additional context.
-
-**.github/PULL_REQUEST_TEMPLATE.md** — New file. GitHub PR template (plain markdown, no front matter). Sections: Summary of changes, Related issue (with `Closes #` placeholder), Test results (with the three required commands from CONTRIBUTING.md in a fenced block), Changelog entry confirmation checkbox.
+**.github/dependabot.yml** — New file. Dependabot configuration with two entries: `cargo` at directory `/` (the workspace root, which covers all six workspace members via the shared `Cargo.toml`) checking weekly on Mondays at 06:00 UTC, with a `soroban` group that batches all `soroban-*` crate updates into a single PR; `github-actions` at directory `/` also checking weekly on Mondays to keep workflow action versions current. `open-pull-requests-limit: 10` for each ecosystem.
 
 **_CHANGELOG.md** — This entry.
 
-**Why:** The repo had no issue or PR templates. Without templates, bug reports omit reproduction steps and environment details, and PRs omit related issue links and changelog confirmations. The templates mirror the guidelines already described in CONTRIBUTING.md.
+**Why:** The repo had no dependabot configuration. Without it, `soroban-sdk = "22.0.11"` and other dependencies accumulate unnoticed updates. Setting `directory: /` for the cargo ecosystem covers all workspace members in one entry because Cargo resolves the entire workspace from the root `Cargo.toml`. Grouping `soroban-*` updates reduces PR noise when the SDK bumps multiple companion crates at once.
 
 **BREAKING:** None.
 
-**Test results:** N/A — documentation files only; no code changes.
+**Test results:** N/A — configuration file only; no code changes. Config syntax follows the official Dependabot schema (version 2).

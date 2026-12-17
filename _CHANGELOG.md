@@ -1207,3 +1207,17 @@ Closes #51
 **Why:** The minimum legal values for `voting_period` and `timelock_delay` are both 1 ledger, and no test previously exercised the full propose → vote → finalize → execute lifecycle at these minimum boundaries. Off-by-one regressions in `<=`, `>`, `<`, or `>=` checks can manifest specifically at minimum values. No non-test code was changed.
 
 **Test results:** `cargo fmt --all -- --check` clean.
+
+## 2026-12-17 — feature/propose-script (PR closes #165)
+
+### Changes
+
+**scripts/propose.sh** — New file. Shell script wrapping `stellar contract invoke … -- propose_upgrade` for the upgrade-manager contract. Accepts `--manager`, `--source`, `--network`, `--proposer`, `--target`, `--wasm-hash`, and `--description`. Validates that all arguments are provided, that the description is at most 256 bytes, and that the WASM hash is a 64-character hex string (SHA-256). Prints the returned proposal ID as `Proposal ID: <N>`. Includes `--help` with full usage, argument descriptions, output format, and an example.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** The README shows the propose_upgrade call as a raw `stellar contract invoke` command with many flags. A wrapper script reduces argument errors, validates inputs before hitting the network, and prints the proposal ID in a grep-friendly format for scripting.
+
+**BREAKING:** None.
+
+**Test results:** `bash scripts/propose.sh --help` renders correctly; missing-argument, description-length, and wasm-hash-format validation tested manually; exits 1 with clear messages on bad input.

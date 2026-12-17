@@ -1207,3 +1207,17 @@ Closes #51
 **Why:** The minimum legal values for `voting_period` and `timelock_delay` are both 1 ledger, and no test previously exercised the full propose → vote → finalize → execute lifecycle at these minimum boundaries. Off-by-one regressions in `<=`, `>`, `<`, or `>=` checks can manifest specifically at minimum values. No non-test code was changed.
 
 **Test results:** `cargo fmt --all -- --check` clean.
+
+## 2026-12-17 — feature/finalize-script (PR closes #167)
+
+### Changes
+
+**scripts/finalize.sh** — New file. Shell script wrapping `stellar contract invoke … -- finalize` for the upgrade-manager contract. Accepts `--manager`, `--network`, and `--proposal-id`. Validates that all three arguments are provided and that `--proposal-id` is a non-negative integer. Prints the finalization result (`Queued` or `Defeated`) as returned by the Stellar CLI. Includes `--help` text with usage, argument descriptions, notes, and an example.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** The README shows the finalize call as a raw `stellar contract invoke` command. A wrapper script standardizes the call, validates arguments up front, and prints labelled output so users do not have to remember the exact flag names. finalize does not require `--source` because anyone can call it.
+
+**BREAKING:** None.
+
+**Test results:** `bash scripts/finalize.sh --help` renders correctly; missing-argument and invalid-proposal-id validation tested manually; `bash scripts/finalize.sh` without arguments exits 1 with a clear error message.

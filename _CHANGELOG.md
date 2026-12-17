@@ -696,3 +696,30 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+
+---
+
+## 2025-01-27 — feature/env-file-config (closes #172)
+
+### Changes
+
+**.env.example** (new file)
+- Documents five variables: `MANAGER_ID`, `TARGET_ID`, `NETWORK`, `SOURCE_KEY`, `VOTER_KEY`.
+- Each variable includes an inline comment explaining its purpose.
+- Committed as a template; the actual `.env` file is never committed.
+
+**scripts/common.sh** (new file)
+- Locates the repo root relative to the script's own directory.
+- Sources `.env` from the repo root if that file exists.
+- Applies `testnet` as the default for `NETWORK`; all other variables default to empty.
+- Exports all five variables so child processes inherit them.
+- Scripts source this with `source "$(dirname "$0")/common.sh"`.
+
+**.gitignore**
+- Added `.env` entry so the populated env file is never accidentally committed.
+
+**Why:** Every wrapper script needed `--manager`, `--network`, and `--source` passed on every invocation. Without a shared config file, users had to repeat the same long values on every command. The `.env` / `common.sh` pattern is the standard bash approach: set once, source everywhere, and keep secrets out of version control.
+
+**BREAKING:** None — no existing scripts were modified.
+
+**Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).

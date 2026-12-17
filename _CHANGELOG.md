@@ -696,3 +696,41 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+
+---
+
+## 2025-01-27 — feature/add-help-to-scripts (closes #174)
+
+### Changes
+
+**scripts/build_fixtures.sh**
+- Added `show_help()` function with purpose, usage, arguments, toolchain
+  requirements, and an example.
+- Added `--help` / `-h` argument parsing (loop over `$@` before `set -euo pipefail`
+  variables are needed, then exits 0).
+- Removed the inline rustup install instructions from the comment header
+  (they are now in the `--help` output under "Toolchain").
+
+**scripts/check_claims.sh**
+- Added `show_help()` function with purpose, checks performed, arguments,
+  exit codes, and an example.
+- Added `--help` / `-h` argument parsing that exits 0 before the main logic.
+- The existing comment header is preserved as the file-level doc comment.
+
+**scripts/common.sh** (new file, also introduced in #172)
+- Included here so this branch is self-contained.
+
+**Why:** `build_fixtures.sh` and `check_claims.sh` had comment headers
+documenting usage, but passing `--help` did nothing (the flag would be
+silently ignored or cause a "unknown argument" error from downstream tools).
+Consistent `--help` support means contributors can run any script with
+`--help` to see usage without reading source. The format (purpose, arguments,
+exit codes, example) is consistent across all scripts.
+
+**BREAKING:** None — normal invocation (no flags) is unchanged.
+
+**Test results:** `bash -n scripts/build_fixtures.sh` → syntax OK;
+`bash -n scripts/check_claims.sh` → syntax OK;
+`bash scripts/build_fixtures.sh --help` → prints help and exits 0;
+`bash scripts/check_claims.sh --help` → prints help and exits 0;
+`bash scripts/check_claims.sh` → "OK: All claims audit checks passed."

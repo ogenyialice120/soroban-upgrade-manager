@@ -9,13 +9,53 @@
 # 3. Every status is VERIFIED, REWORDED, or REMOVED.
 #
 # Usage:
-#   bash scripts/check_claims.sh
+#   bash scripts/check_claims.sh [--help]
+#
+# Arguments:
+#   --help    Show this help message and exit
 #
 # Exit codes:
 #   0 — all checks passed
 #   1 — one or more checks failed
+#
+# Example:
+#   bash scripts/check_claims.sh
 
 set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+show_help() {
+    cat <<EOF
+Usage: $(basename "$0") [--help]
+
+Validate docs/claims-audit.md against the test suite.
+
+Checks performed:
+  1. Every VERIFIED row has a test function name in backticks.
+  2. Every named test exists as "fn <name>" in test.rs (whole-word match).
+  3. Every status value is VERIFIED, REWORDED, or REMOVED.
+
+Arguments:
+  --help    Show this help message and exit
+
+Exit codes:
+  0    All checks passed
+  1    One or more checks failed
+
+Example:
+  bash scripts/check_claims.sh
+EOF
+}
+
+# Parse --help before anything else
+for arg in "$@"; do
+    if [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+        show_help
+        exit 0
+    fi
+done
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLAIMS_FILE="$REPO_ROOT/docs/claims-audit.md"

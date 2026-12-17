@@ -774,3 +774,37 @@ Covers:
 **BREAKING:** None. New documentation file only.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2026-12-17 — client/error-decoder-186 (Issue #186)
+
+### Changes
+
+**client/shared/error_decoder.js** — New file. CommonJS module exporting
+`decodeError(code)` and the `ERRORS` map (code -> name, trigger, fix).
+
+**client/shared/error_decoder.py** — New file. Python equivalent exporting
+`decode_error(code)` and the `ERRORS` dict; doubles as a runnable listing when
+executed directly.
+
+**client/shared/error_decoder.test.js** — New file. Assertion-based check that
+all 19 codes are mapped, that every decoding contains the error name, that the
+fix text is included (checked for code 3), that code 8 is documented as
+"never returned", and that unknown / non-numeric codes are reported as unknown.
+
+The mapping is transcribed from the README "Error Codes" table and the
+`Error` enum in `contracts/upgrade-manager/src/types.rs` (codes 1-19 exactly).
+Code 8 (`ProposalDefeated`) is special-cased with an explicit note that
+`finalize()` returns `ProposalStatus::Defeated` as a success value instead of
+this error.
+
+**Why:** The contract surfaces failures as bare numeric `u32` codes. Client
+scripts received e.g. "code 4" with no explanation, forcing users to open the
+README error table by hand. A shared, dependency-free decoder lets any Node or
+Python client turn a code into a name, trigger and fix with one function call.
+
+**BREAKING:** None. New files only; no contract source changed.
+
+**Test results:** `node client/shared/error_decoder.test.js` -> all checks passed;
+`python3 client/shared/error_decoder.py` -> printed all 19 decodings without error.

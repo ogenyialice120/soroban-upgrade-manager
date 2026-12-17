@@ -5,7 +5,6 @@
   "description": "Node.js client examples for the Soroban Upgrade Manager contract.",
   "license": "MIT",
   "scripts": {
-    "listen": "node node-scripts/listen_events.js",
     "simulate:before": "node node-scripts/simulate_before_submit.js"
   },
   "dependencies": {

@@ -1208,16 +1208,16 @@ Closes #51
 
 **Test results:** `cargo fmt --all -- --check` clean.
 
-## 2026-12-17 — feature/finalize-script (PR closes #167)
+## 2026-12-17 — feature/dependabot-config (PR closes #157)
 
 ### Changes
 
-**scripts/finalize.sh** — New file. Shell script wrapping `stellar contract invoke … -- finalize` for the upgrade-manager contract. Accepts `--manager`, `--network`, and `--proposal-id`. Validates that all three arguments are provided and that `--proposal-id` is a non-negative integer. Prints the finalization result (`Queued` or `Defeated`) as returned by the Stellar CLI. Includes `--help` text with usage, argument descriptions, notes, and an example.
+**.github/dependabot.yml** — New file. Dependabot configuration with two entries: `cargo` at directory `/` (the workspace root, which covers all six workspace members via the shared `Cargo.toml`) checking weekly on Mondays at 06:00 UTC, with a `soroban` group that batches all `soroban-*` crate updates into a single PR; `github-actions` at directory `/` also checking weekly on Mondays to keep workflow action versions current. `open-pull-requests-limit: 10` for each ecosystem.
 
 **_CHANGELOG.md** — This entry.
 
-**Why:** The README shows the finalize call as a raw `stellar contract invoke` command. A wrapper script standardizes the call, validates arguments up front, and prints labelled output so users do not have to remember the exact flag names. finalize does not require `--source` because anyone can call it.
+**Why:** The repo had no dependabot configuration. Without it, `soroban-sdk = "22.0.11"` and other dependencies accumulate unnoticed updates. Setting `directory: /` for the cargo ecosystem covers all workspace members in one entry because Cargo resolves the entire workspace from the root `Cargo.toml`. Grouping `soroban-*` updates reduces PR noise when the SDK bumps multiple companion crates at once.
 
 **BREAKING:** None.
 
-**Test results:** `bash scripts/finalize.sh --help` renders correctly; missing-argument and invalid-proposal-id validation tested manually; `bash scripts/finalize.sh` without arguments exits 1 with a clear error message.
+**Test results:** N/A — configuration file only; no code changes. Config syntax follows the official Dependabot schema (version 2).

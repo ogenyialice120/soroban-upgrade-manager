@@ -774,3 +774,62 @@ Covers:
 **BREAKING:** None. New documentation file only.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2026-12-17 — client/simulate-before-submit-185 (Issue #185)
+
+### Changes
+
+**client/node-scripts/simulate_before_submit.js** — New file. Demonstration of
+the simulate-before-submit pattern for `propose_upgrade`.
+
+Behavior:
+- Builds a `propose_upgrade` transaction with correctly typed arguments for the
+  current contract signature: proposer/target as `scvAddress` ScVals, the new
+  WASM hash as `scvBytes` (32 bytes), title and description as Soroban strings,
+  and an all-zero 32-byte `metadata_hash`.
+- Calls `server.simulateTransaction` first. If the simulation reports an error,
+  the script extracts the numeric contract error from the RPC error text (both
+  the `Integer(<n>)` and the `Error(Contract, <Name>)` renderings), decodes it
+  against the codes 1-19 table from the README "Error Codes" section, prints
+  `simulation failed with contract error <n> (<Name>). Fix: <fix>`, and exits
+  without submitting.
+- On a successful simulation it prints the decoded return value (the new
+  proposal ID), the CPU instruction cost and the minimum resource fee, then -
+  only when `SUBMIT=1` and `SECRET_KEY` are both provided - builds the
+  Soroban authorization entry satisfying the contract's
+  `proposer.require_auth()` check (via `authorizeInvocation`), prepares the
+  transaction (`server.prepareTransaction`), signs it with the proposer seed
+  and submits via `server.sendTransaction`, printing the submission status,
+  transaction hash and any error result XDR.
+- Includes a raw JSON-RPC `simulateTransaction` fallback for protocol versions
+  whose transaction-data extensions the pinned SDK parser rejects, and safe
+  defaults (unfunded source account tolerated for simulation, no broadcast
+  unless explicitly requested).
+
+**client/package.json** / **client/package-lock.json** — New files. Manifest
+pinning `@stellar/stellar-sdk` ^13.3.0 with an `npm run simulate:before`
+wiring, plus the lockfile for reproducible installs. `node_modules/` is not
+committed.
+
+**Why:** README.md only shows `stellar contract invoke` commands that submit
+directly, so a malformed proposal (empty description, oversized title, missing
+wasm hash, uninitialized contract) costs a real transaction fee and a failed
+ledger entry. Simulating first surfaces the exact contract error code and the
+expected gas cost with nothing committed; this script shows that flow end to
+end, including the auth entry needed for the signed submission path.
+
+**BREAKING:** None. New client files only; no contract source changed.
+
+**Test results:** `npm install --prefix client` -> installed @stellar/stellar-sdk
+13.3.0; `node --check client/node-scripts/simulate_before_submit.js` -> syntax
+OK; live run `node client/node-scripts/simulate_before_submit.js` against the
+README testnet contract built the transaction, reached RPC simulation, and
+correctly refused to submit after the failure printout - the deployed contract's
+instance entry has since been archived by state archival, so RPC reports
+`HostError: Error(WasmVm, UnexpectedSize)` rather than a contract-level code,
+which the script surfaces verbatim instead of crashing; decoding checks for
+representative simulation errors returned readable messages for
+`Integer(3)` -> ProposalNotFound, `Error(Contract, NotInitialized)` -> code 14,
+and `Integer(9)` -> DescriptionTooLong.

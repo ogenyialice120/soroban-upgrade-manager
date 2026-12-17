@@ -1208,16 +1208,16 @@ Closes #51
 
 **Test results:** `cargo fmt --all -- --check` clean.
 
-## 2026-12-17 — feature/propose-script (PR closes #165)
+## 2026-12-17 — feature/dependabot-config (PR closes #157)
 
 ### Changes
 
-**scripts/propose.sh** — New file. Shell script wrapping `stellar contract invoke … -- propose_upgrade` for the upgrade-manager contract. Accepts `--manager`, `--source`, `--network`, `--proposer`, `--target`, `--wasm-hash`, and `--description`. Validates that all arguments are provided, that the description is at most 256 bytes, and that the WASM hash is a 64-character hex string (SHA-256). Prints the returned proposal ID as `Proposal ID: <N>`. Includes `--help` with full usage, argument descriptions, output format, and an example.
+**.github/dependabot.yml** — New file. Dependabot configuration with two entries: `cargo` at directory `/` (the workspace root, which covers all six workspace members via the shared `Cargo.toml`) checking weekly on Mondays at 06:00 UTC, with a `soroban` group that batches all `soroban-*` crate updates into a single PR; `github-actions` at directory `/` also checking weekly on Mondays to keep workflow action versions current. `open-pull-requests-limit: 10` for each ecosystem.
 
 **_CHANGELOG.md** — This entry.
 
-**Why:** The README shows the propose_upgrade call as a raw `stellar contract invoke` command with many flags. A wrapper script reduces argument errors, validates inputs before hitting the network, and prints the proposal ID in a grep-friendly format for scripting.
+**Why:** The repo had no dependabot configuration. Without it, `soroban-sdk = "22.0.11"` and other dependencies accumulate unnoticed updates. Setting `directory: /` for the cargo ecosystem covers all workspace members in one entry because Cargo resolves the entire workspace from the root `Cargo.toml`. Grouping `soroban-*` updates reduces PR noise when the SDK bumps multiple companion crates at once.
 
 **BREAKING:** None.
 
-**Test results:** `bash scripts/propose.sh --help` renders correctly; missing-argument, description-length, and wasm-hash-format validation tested manually; exits 1 with clear messages on bad input.
+**Test results:** N/A — configuration file only; no code changes. Config syntax follows the official Dependabot schema (version 2).

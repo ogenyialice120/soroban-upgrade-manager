@@ -727,3 +727,29 @@ easier to maintain when new states are added.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+---
+
+## 2025-01-15 — feature/node-propose-and-vote
+
+### Changes
+
+**client/node-scripts/propose_and_vote.js** (new file)
+- Minimal Node.js script that connects to the Soroban testnet RPC, calls `propose_upgrade`, and then calls `vote` on the resulting proposal ID.
+- Uses `@stellar/stellar-sdk` for `Keypair`, `Contract`, `SorobanRpc.Server`, `TransactionBuilder`, and XDR helpers.
+- Reads credentials from environment variables (`SECRET_KEY`, `CONTRACT_ID`, `TARGET_ID`, `NEW_WASM_HASH`); no private keys are hardcoded.
+- Optional `PROPOSAL_ID` env var skips `propose_upgrade` and votes on an existing proposal.
+- Optional `RPC_URL` and `NETWORK_PASSPHRASE` env vars override testnet defaults.
+- Each call simulates the transaction first (required by Soroban to populate the resource footprint) and then submits it, polling until confirmation.
+- Prints the proposal ID and vote result. Exits with code 1 on any error.
+
+**client/node-scripts/package.json** (new file)
+- `name`: `soroban-upgrade-manager-scripts`.
+- `dependencies`: `@stellar/stellar-sdk` pinned to `12.3.0`.
+- `engines`: node `>=18.0.0`.
+
+**Why:** The README and walkthrough show CLI commands for `propose_upgrade` and `vote`, but no JavaScript example existed. Issue #180 requested a minimal script that demonstrates how to interact with the contract from Node.js without a full TypeScript binding setup. The script uses the same SDK (`@stellar/stellar-sdk`) that most Stellar JavaScript projects use. Private keys are kept out of source via env vars, matching the acceptance criteria. The package.json pins the SDK so the dependency is reproducible.
+
+**BREAKING:** None. New files only; no contract source changes.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. Closes #180.
+

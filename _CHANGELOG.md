@@ -727,3 +727,20 @@ easier to maintain when new states are added.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+---
+
+## 2025-01-15 — docs/scripts-readme
+
+### Changes
+
+**scripts/README.md** (new file)
+- Table of contents linking to each script's section.
+- **build_fixtures.sh** — name, purpose, prerequisites (Rust 1.88.0 + wasm32v1-none), usage, step-by-step description of what the script does, when to regenerate fixtures, example output, and cross-reference to `docs/fixture-build.md`.
+- **check_claims.sh** — name, purpose, usage, what each check verifies, exit codes table, passing and failing example outputs, when to run, and cross-references to the claims audit and explanation docs.
+
+**Why:** `scripts/` had no documentation. Contributors landing on the scripts directory had no way to understand what each script does, what its inputs are, or when to run it without reading the full source. Issue #178 requested a `scripts/README.md` covering name, purpose, usage, arguments, and example invocations for every script.
+
+**BREAKING:** None. New file only; no contract source changes.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. Closes #178.
+

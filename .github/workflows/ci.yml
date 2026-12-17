@@ -55,3 +55,62 @@ jobs:
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
 
+  wasm-size:
+    name: WASM Size Report
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
+          targets: wasm32v1-none
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-wasm-size-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-wasm-size-
+
+      - name: Build WASM (release)
+        run: cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml
+
+      - name: Report WASM size and check budget
+        run: |
+          WASM_PATH="target/wasm32v1-none/release/soroban_upgrade_manager.wasm"
+          SIZE_BYTES=$(stat --format=%s "$WASM_PATH")
+          SIZE_KB=$(echo "scale=2; $SIZE_BYTES / 1024" | bc)
+
+          echo "WASM: $WASM_PATH"
+          echo "Size: ${SIZE_BYTES} bytes (${SIZE_KB} KB)"
+
+          WARN_BYTES=10240   # 10 KB — warn threshold
+          FAIL_BYTES=51200   # 50 KB — hard limit
+
+          {
+            echo "## WASM Size Report"
+            echo ""
+            echo "| File | Size (bytes) | Size (KB) | Budget |"
+            echo "|------|-------------|-----------|--------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$SIZE_BYTES" -gt "$FAIL_BYTES" ]]; then
+            echo "| \`soroban_upgrade_manager.wasm\` | ${SIZE_BYTES} | ${SIZE_KB} | ❌ Exceeds 50 KB hard limit |" >> "$GITHUB_STEP_SUMMARY"
+            echo "ERROR: WASM ${SIZE_BYTES} bytes exceeds the 50 KB hard limit. Check for unintended dependencies."
+            exit 1
+          elif [[ "$SIZE_BYTES" -gt "$WARN_BYTES" ]]; then
+            echo "| \`soroban_upgrade_manager.wasm\` | ${SIZE_BYTES} | ${SIZE_KB} | ⚠️ Exceeds 10 KB warning threshold |" >> "$GITHUB_STEP_SUMMARY"
+            echo "WARNING: WASM ${SIZE_BYTES} bytes exceeds the 10 KB warning threshold."
+          else
+            echo "| \`soroban_upgrade_manager.wasm\` | ${SIZE_BYTES} | ${SIZE_KB} | ✅ Within budget |" >> "$GITHUB_STEP_SUMMARY"
+            echo "OK: WASM ${SIZE_BYTES} bytes is within budget."
+          fi
+

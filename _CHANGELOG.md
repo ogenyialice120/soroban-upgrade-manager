@@ -603,3 +603,17 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 **Why:** The cited test did not prove the auth behavior because it uses `mock_all_auths`, so it cannot demonstrate that `upgrade()` rejects non-manager callers. The auth-rejection claim is instead backed by `test_real_example_target_upgrade_rejects_non_manager`, which runs without `mock_all_auths`.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 69 passed, 0 failed; `bash scripts/check_claims.sh` → OK.
+
+## 2025-01-17 — feature/unused-dependency-check
+
+### Changes
+
+**.github/workflows/ci.yml** — Added `unused-deps` CI job that installs `cargo-machete` and runs `cargo machete` against the workspace to detect any declared-but-unused dependencies.
+
+**scripts/check_unused_deps.sh** — New script to run the same check locally. Documents the installation step (`cargo install cargo-machete`) and exits non-zero if unused dependencies are found.
+
+**Why:** The workspace had no automated check for stale entries in `Cargo.toml`. `cargo-machete` runs on stable Rust (no nightly required, unlike `cargo-udeps`) and exits non-zero when it finds unused dependencies, so it integrates cleanly into CI and local developer workflows. All current dependencies (`soroban-sdk`, `example-target`) are actively used; the check passes with zero findings.
+
+**Test results:** `cargo machete` → no unused dependencies found. `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 69 passed, 0 failed.
+
+Closes #148

@@ -55,3 +55,22 @@ jobs:
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
 
+  unused-deps:
+    name: Unused Dependencies (cargo-machete)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
+
+      - name: Install cargo-machete
+        run: cargo install cargo-machete --locked
+
+      - name: Check for unused dependencies
+        run: cargo machete
+

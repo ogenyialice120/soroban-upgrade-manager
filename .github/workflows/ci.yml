@@ -55,3 +55,52 @@ jobs:
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
 
+  changelog:
+    name: Changelog entry
+    runs-on: ubuntu-latest
+    # Docs-only maintenance work can opt out by applying the `skip-changelog` label.
+    if: >-
+      github.event_name == 'pull_request' &&
+      !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          # Full history so `git diff <base>...HEAD` can see every changed file.
+          fetch-depth: 0
+
+      - name: Fetch base branch
+        run: git fetch origin "${{ github.base_ref }}"
+
+      - name: Verify _CHANGELOG.md entry
+        run: |
+          set -euo pipefail
+          BASE="origin/${{ github.base_ref }}"
+          echo "Comparing $BASE...HEAD"
+
+          if git diff --name-only "$BASE...HEAD" -- _CHANGELOG.md | grep -q .; then
+            echo "Found _CHANGELOG.md changes:"
+            git diff --name-only "$BASE...HEAD" -- _CHANGELOG.md
+          else
+            echo "::error::This PR does not modify _CHANGELOG.md. CONTRIBUTING.md requires every PR to append a dated, reasoned entry to _CHANGELOG.md. Append an entry or apply the 'skip-changelog' label for docs-only maintenance work."
+            exit 1
+          fi
+
+          # Format check: a new entry must add a dated '## YYYY-MM-DD — ...' header.
+          if ! git diff "$BASE...HEAD" -- _CHANGELOG.md | grep -Eq '^\+## [0-9]{4}-[0-9]{2}-[0-9]{2} '; then
+            echo "::error::The _CHANGELOG.md diff does not add a dated '## YYYY-MM-DD — <branch/PR>' header as required by CONTRIBUTING.md (date in \`date +%F\` format)."
+            exit 1
+          fi
+          echo "Changelog entry header format OK."
+
+  changelog-skip-notice:
+    name: Changelog entry (skipped)
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'skip-changelog')
+    steps:
+      - run: >
+          echo "Skipping the _CHANGELOG.md check: the PR carries the 'skip-changelog' label."
+

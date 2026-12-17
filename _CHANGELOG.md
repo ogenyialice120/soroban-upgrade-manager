@@ -627,3 +627,13 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 **BREAKING:** None.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes; `cargo build --target wasm32v1-none --release --manifest-path contracts/counter-target/Cargo.toml` succeeds. (Validated against existing patterns; `cargo` not available in this environment to run commands directly.)
+
+## 2026-12-17 — ci/issue-159-changelog-check
+
+### Changes
+
+**.github/workflows/ci.yml** — Added a `changelog` job (PRs only). It checks out with `fetch-depth: 0`, fetches the PR base branch, and runs `git diff --name-only origin/<base>...HEAD -- _CHANGELOG.md`; if that yields nothing, the job fails with a `::error::` annotation quoting the CONTRIBUTING.md requirement and pointing to the `skip-changelog` label escape hatch. When changelog changes exist, it also validates the entry format by requiring the diff to add a `+## YYYY-MM-DD ...` dated header, matching the `date +%F` header convention used by every existing entry. A companion `changelog-skip-notice` job runs only when the PR carries the `skip-changelog` label and prints an informational skip message, so a skipped check is visible as a green, explained job instead of silently absent. The existing `build-and-test` job is untouched.
+
+**Why:** CONTRIBUTING.md step 5 requires every PR to append a dated, reasoned entry to `_CHANGELOG.md`, but nothing verified that requirement, so entries could be (and historically were) forgotten. The new job automates the requirement at PR time, failing with a clear remediation message rather than a bare grep failure, and keeps an explicit override for docs-only maintenance work via the `skip-changelog` label so the check blocks forgotten entries without blocking deliberate exceptions.
+
+**Test results:** The workflow parses cleanly with PyYAML (three jobs: `build-and-test`, `changelog`, `changelog-skip-notice`; `build-and-test` retains its original 10 steps). The check's core commands were run locally against this branch: `git diff --name-only origin/main...HEAD -- _CHANGELOG.md` lists `_CHANGELOG.md`, and `git diff origin/main...HEAD -- _CHANGELOG.md | grep -Eq '^\+## [0-9]{4}-[0-9]{2}-[0-9]{2} '` succeeds (0). A simulated changelog-less diff restricted to an unrelated file made the same pipeline fail as intended. GitHub Actions itself is not runnable here, so the job's runtime behavior on a real PR remains to be confirmed on the first PR.

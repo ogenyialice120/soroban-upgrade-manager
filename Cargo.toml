@@ -13,7 +13,7 @@ members = [
 rust-version = "1.88.0"
 
 [workspace.dependencies]
-soroban-sdk = { version = "22.0.11", features = [] }
+soroban-sdk = { version = "30.0.0", features = [] }
 
 [profile.release]
 opt-level = "z"

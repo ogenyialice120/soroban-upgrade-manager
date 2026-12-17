@@ -627,3 +627,13 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 **BREAKING:** None.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes; `cargo build --target wasm32v1-none --release --manifest-path contracts/counter-target/Cargo.toml` succeeds. (Validated against existing patterns; `cargo` not available in this environment to run commands directly.)
+
+## 2026-12-17 — feature/issue-161-deploy-script
+
+### Changes
+
+**scripts/deploy.sh** — New file. Bash wrapper around `stellar contract deploy` following the structure of `scripts/build_fixtures.sh` (`set -euo pipefail`, `REPO_ROOT` resolution). Flags: `--network` (default `testnet`), `--source` (required key name), `--wasm` (required path, resolved against the repo root, existence-checked), `--manager` (optional contract ID), and `-h/--help`. Without `--manager` it runs exactly the manager deploy from README.md/walkthrough Step 2 (`stellar contract deploy --wasm <path> --source <key> --network <net>`); with `--manager` it appends `-- --manager <id>` for target contracts whose constructor stores the manager address (walkthrough Step 3). It validates that the stellar CLI is on PATH, captures the deploy output, and prints the deployed contract ID on stdout so it can be captured with `$(...)`. Progress messages go to stderr so stdout stays machine-readable.
+
+**Why:** Deploying the manager and a target required re-typing multi-flag `stellar contract deploy` commands from README.md and docs/walkthrough.md, and the target deploy additionally needs the constructor wiring `-- --manager <id>`, which is easy to omit. The wrapper encodes both command shapes once, checks prerequisites before calling the CLI, and always surfaces the resulting contract ID.
+
+**Test results:** `bash -n scripts/deploy.sh` clean; `bash scripts/deploy.sh --help` prints usage; missing `--source`, missing `--wasm`, unknown flag, nonexistent WASM path, and absent `stellar` binary all exit 1 with targeted errors. Against a stubbed `stellar` binary on PATH, the script invokes `stellar contract deploy --wasm <abs path> --source alice --network testnet` for the manager and `... --network testnet -- --manager CMANAGER` for a target, and prints the stub's ID to stdout with logs on stderr. shellcheck and the stellar CLI are not installed in this environment, so live testnet deploys were not executed.

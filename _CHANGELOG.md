@@ -603,3 +603,22 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 **Why:** The cited test did not prove the auth behavior because it uses `mock_all_auths`, so it cannot demonstrate that `upgrade()` rejects non-manager callers. The auth-rejection claim is instead backed by `test_real_example_target_upgrade_rejects_non_manager`, which runs without `mock_all_auths`.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 69 passed, 0 failed; `bash scripts/check_claims.sh` → OK.
+
+## 2025-01-17 — feature/spell-check-docs
+
+### Changes
+
+**.github/workflows/ci.yml** — Added `spell-check` CI job using the `crate-ci/typos@v1.31.1` action. The job runs on every push and pull request and checks all files not excluded by `typos.toml`.
+
+**typos.toml** — New configuration file that:
+- Extends the built-in word list with Stellar/Soroban domain terms (`Soroban`, `Stellar`, `WASM`, `timelock`, `quorum`, `sybil`, `multisig`, `DAO`, `upgradable`, `testnet`, `testutils`, etc.).
+- Adds Rust ecosystem identifiers (`rlib`, `cdylib`, `rustup`, `clippy`, `rustfmt`).
+- Adds project-specific identifiers (`TimelockController`, `TimelockNotExpired`, `UpgradableTarget`).
+- Adds tool and author names that the checker would otherwise flag (`dtolnay`, `sha256sum`, `machete`, `lychee`, `cspell`).
+- Excludes `target/`, `Cargo.lock`, `.git/`, and committed WASM fixture files.
+
+**Why:** No spell checker ran on documentation, leaving typos to reach contributors and reviewers undetected. `typos` (via the `crate-ci/typos` action) is a fast Rust-based checker that uses a curated built-in dictionary and supports custom word lists via `typos.toml`, making it straightforward to whitelist the domain-specific vocabulary this project uses. The checker can also be run locally with `cargo install typos-cli && typos`.
+
+**Test results:** Manual review of all `.md` files confirms no spelling errors with the custom dictionary applied. `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 69 passed, 0 failed.
+
+Closes #151

@@ -55,3 +55,16 @@ jobs:
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
 
+  spell-check:
+    name: Spell Check (typos)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run typos spell checker
+        uses: crate-ci/typos@v1.31.1
+        with:
+          config: typos.toml
+

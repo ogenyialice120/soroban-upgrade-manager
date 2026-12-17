@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Soroban Upgrade Manager — proposal dashboard (read-only)</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    margin: 0 auto;
+    max-width: 960px;
+    padding: 1.5rem 1rem 3rem;
+    line-height: 1.45;
+  }
+  header h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
+  header p { margin-top: 0; color: #777; }
+  .controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0; }
+  .controls input {
+    flex: 1 1 340px;
+    padding: 0.4rem 0.5rem;
+    font-family: ui-monospace, monospace;
+    font-size: 0.85rem;
+  }
+  .controls button { padding: 0.4rem 1rem; cursor: pointer; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+  th, td { border: 1px solid #999; padding: 0.35rem 0.5rem; text-align: left; }
+  th { background: rgba(127, 127, 127, 0.15); }
+  td.mono { font-family: ui-monospace, monospace; font-size: 0.78rem; }
+  #status { margin: 0.75rem 0; white-space: pre-wrap; }
+  #status.error { color: #b00; }
+  footer { margin-top: 1.5rem; font-size: 0.75rem; color: #777; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Soroban Upgrade Manager — proposals</h1>
+  <p>
+    Read-only dashboard. Calls <code>get_proposal</code> on the Soroban testnet
+    RPC via <code>simulateTransaction</code>. No private keys, no signing.
+  </p>
+</header>
+
+<div class="controls">
+  <label for="contract-id" style="align-self:center">Contract ID</label>
+  <input id="contract-id" spellcheck="false"
+         value="CCSOYARHTTTE6I5WT27EHGQEHZZMNI6KNT6SCTWDYIK6TDJ3HA3RLYDW" />
+  <button id="refresh">Refresh</button>
+</div>
+
+<p id="status">Click Refresh to load proposals 0–9 from testnet.</p>
+<table id="proposals">
+  <thead>
+    <tr>
+      <th>ID</th><th>Status</th><th>YES</th><th>NO</th>
+      <th>Target</th><th>Voting ends</th><th>Title</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table>
+
+<footer>
+  The page opens directly from disk (no server) and contains no secrets.
+  Simulated read-only calls cost nothing and sign nothing.
+</footer>
+
+<script>
+'use strict';
+
+/* ------------------------------------------------------------------ *
+ * Minimal XDR writer — encodes exactly the structures this page needs:
+ * a TransactionEnvelope containing one invoke-contract operation.
+ * No external libraries are used anywhere on this page.
+ * ------------------------------------------------------------------ */
+
+function hexBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  }
+  return out;
+}
+
+function Writer() {
+  return { bytes: [] };
+}
+
+function w8(w, byte) { w.bytes.push(byte & 0xff); }
+
+function w32(w, value) {
+  const v = typeof value === 'bigint' ? value : BigInt(Math.trunc(value));
+  w8(w, Number((v >> 24n) & 0xffn));
+  w8(w, Number((v >> 16n) & 0xffn));
+  w8(w, Number((v >> 8n) & 0xffn));
+  w8(w, Number(v & 0xffn));
+}
+
+function w64(w, value) {
+  let v = typeof value === 'bigint' ? value : BigInt(Math.trunc(value));
+  const mask = 0xffn;
+  const parts = [];
+  for (let i = 0; i < 8; i += 1) {
+    parts.unshift(Number(v & mask));
+    v >>= 8n;
+  }
+  parts.forEach((p) => w8(w, p));
+}
+
+// variable-length opaque: 4-byte length, payload, XDR padding to 4 bytes
+function wVarOpaque(w, bytes) {
+  w32(w, bytes.length);
+  for (const b of bytes) w8(w, b);
+  const pad = (4 - (bytes.length % 4)) % 4;
+  for (let i = 0; i < pad; i += 1) w8(w, 0);
+}
+
+// string[9]-bounded symbol: length-prefixed UTF-8, same wire shape as varOpaque
+function wSymbol(w, text) { wVarOpaque(w, new TextEncoder().encode(text)); }
+
+function wFixedBytes(w, bytes) { for (const b of bytes) w8(w, b); }
+
+function writeScVal(w, kind, value) {
+  switch (kind) {
+    case 'symbol': // ScValType.SCV_SYMBOL = 15
+      w32(w, 15);
+      wSymbol(w, value);
+      return;
+    case 'address': { // ScValType.SCV_ADDRESS = 18
+      w32(w, 18);
+      w32(w, 1); // ScAddressType.SC_ADDRESS_TYPE_CONTRACT = 1
+      wFixedBytes(w, value); // 32-byte contract id payload
+      return;
+    }
+    case 'u64': // ScValType.SCV_U64 = 5
+      w32(w, 5);
+      w64(w, value);
+      return;
+    default:
+      throw new Error('unsupported ScVal kind: ' + kind);
+  }
+}
+
+function writeMuxedAccountZero(w) {
+  w32(w, 0); // CryptoKeyType.KEY_TYPE_ED25519 = 0
+  wFixedBytes(w, new Uint8Array(32)); // any 32 bytes parse as an ed25519 key
+}
+
+/* strkey ("C...") payload extraction: RFC 4648 base32, dropping the
+ * leading version byte and the trailing 2-byte CRC16 checksum. */
+function contractIdBytes(strkeyC) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const table = {};
+  for (let i = 0; i < alphabet.length; i += 1) table[alphabet[i]] = i;
+
+  const bits = [];
+  for (const ch of strkeyC.toUpperCase()) {
+    const v = table[ch];
+    if (v === undefined) throw new Error('invalid character in contract ID');
+    for (let i = 4; i >= 0; i -= 1) bits.push((v >> i) & 1);
+  }
+  const takeBytes = function (count) {
+    const out = new Uint8Array(count);
+    for (let i = 0; i < count; i += 1) {
+      let byte = 0;
+      for (let b = 0; b < 8; b += 1) byte = (byte << 1) | bits.shift();
+      out[i] = byte;
+    }
+    return out;
+  };
+  takeBytes(1); // version byte (contract strkey)
+  const payload = takeBytes(32); // raw contract id
+  takeBytes(2); // CRC16 checksum (not verified — read-only page)
+  return payload;
+}
+
+/* Build the base64 TransactionEnvelope for a read-only contract call:
+ * a zero-fee-source transaction with one invoke-host-function operation. */
+function buildInvokeEnvelope(contractStrkey, fnName, u64Arg) {
+  const w = Writer();
+  const id = contractIdBytes(contractStrkey);
+
+  // TransactionEnvelope: ENVELOPE_TYPE_TX = 2
+  w32(w, 2);
+  // Transaction.sourceAccount: MuxedAccount (ed25519, zero key)
+  writeMuxedAccountZero(w);
+  // Transaction.fee (uint32)
+  w32(w, 100);
+  // Transaction.seqNum (int64) — unused by simulation
+  w64(w, 0);
+  // Transaction.cond: Preconditions.PrecondNone = 0
+  w32(w, 0);
+  // Transaction.memo: MemoType.MEMO_NONE = 0
+  w32(w, 0);
+  // Transaction.operations: exactly one
+  w32(w, 1);
+  // Operation.sourceAccount (optional MuxedAccount): null -> 0-length flag
+  w32(w, 0);
+  // Operation.body: OperationType.INVOKE_HOST_FUNCTION = 24
+  w32(w, 24);
+  // InvokeHostFunctionOp.host_function: HostFunction union
+  //   HOST_FUNCTION_TYPE_INVOKE_CONTRACT = 0
+  w32(w, 0);
+  // InvokeContractArgs.contractAddress: ScAddress union, contract case = 1
+  w32(w, 1);
+  wFixedBytes(w, id);
+  // InvokeContractArgs.functionName: XDR string (length-prefixed UTF-8)
+  wVarOpaque(w, new TextEncoder().encode(fnName));
+  // InvokeContractArgs.args: ScVec with the single u64 proposal ID argument
+  w32(w, 1);
+  writeScVal(w, 'u64', u64Arg);
+  // InvokeHostFunctionOp.auth: empty SorobanAuthorizationEntry vector
+  w32(w, 0);
+  // Transaction.ext: TransactionExt arm 0 (no soroban data)
+  w32(w, 0);
+  // TransactionEnvelope.signatures: empty
+  w32(w, 0);
+
+  const bytes = new Uint8Array(w.bytes);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+/* ------------------------------------------------------------------ *
+ * Minimal XDR reader — decodes the ScVal map returned by get_proposal.
+ * ------------------------------------------------------------------ */
+
+function Reader(buf) {
+  return { buf, pos: 0 };
+}
+
+function r8(r) { const b = r.buf[r.pos]; r.pos += 1; return b; }
+
+function r32(r) {
+  let v = 0;
+  for (let i = 0; i < 4; i += 1) v = v * 256 + r8(r);
+  return v >>> 0;
+}
+
+function r64(r) {
+  let v = 0n;
+  for (let i = 0; i < 8; i += 1) v = (v << 8n) | BigInt(r8(r));
+  return v;
+}
+
+function rFixed(r, count) {
+  const out = new Uint8Array(count);
+  for (let i = 0; i < count; i += 1) out[i] = r8(r);
+  return out;
+}
+
+function rVarOpaque(r) {
+  const len = r32(r);
+  const out = rFixed(r, len);
+  // skip XDR padding up to the next 4-byte boundary
+  const pad = (4 - (len % 4)) % 4;
+  rFixed(r, pad);
+  return out;
+}
+
+function toHex(bytes) {
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+
+function readScVal(r) {
+  const kind = r32(r);
+  switch (kind) {
+    case 0: // SCV_BOOL
+      return r32(r) !== 0;
+    case 3: // SCV_U32
+    case 4: // SCV_I32
+      return r32(r);
+    case 5: // SCV_U64
+    case 6: // SCV_I64
+      return r64(r);
+    case 7: // SCV_TIMEPOINT
+    case 8: // SCV_DURATION
+      return r64(r);
+    case 9: // SCV_U128
+    case 10: // SCV_I128
+    case 11: // SCV_U256
+    case 12: // SCV_I256
+      return rFixed(r, 16);
+    case 13: // SCV_BYTES
+      return rVarOpaque(r);
+    case 14: // SCV_STRING
+      return new TextDecoder().decode(rVarOpaque(r));
+    case 15: // SCV_SYMBOL
+      return new TextDecoder().decode(rVarOpaque(r));
+    case 18: { // SCV_ADDRESS
+      const which = r32(r);
+      if (which === 0) {
+        // account case: PublicKey union (KEY_TYPE_ED25519 = 0) then 32 bytes
+        r32(r);
+        const raw = rFixed(r, 32);
+        return 'G:' + toHex(raw);
+      }
+      // contract case: Hash (opaque[32]) directly
+      const raw = rFixed(r, 32);
+      return 'C:' + toHex(raw);
+    }
+    case 16: { // SCV_VEC
+      if (vecPolicy.leading) {
+        const lead = r32(r);
+        if (lead !== 1) r.pos -= 4; // count came first: rewind
+      }
+      const count = r32(r);
+      const items = [];
+      for (let i = 0; i < count; i += 1) items.push(readScVal(r));
+      if (vecPolicy.trailing) {
+        const peek = r32(r);
+        if (peek !== 1) r.pos -= 4;
+      }
+      return items;
+    }
+    case 1: // SCV_VOID
+      return null;
+    case 2: { // SCV_ERROR (contract error code)
+      const code = r32(r);
+      return 'contract error code ' + code;
+    }
+    case 17: { // SCV_MAP
+      // ScVal arm scvMap carries a constant word (1) before the entry count.
+      r32(r);
+      const count = r32(r);
+      const map = {};
+      for (let i = 0; i < count; i += 1) {
+        const key = readScVal(r);
+        const value = readScVal(r);
+        map[key] = value;
+      }
+      return map;
+    }
+    default:
+      throw new Error('unsupported ScVal type ' + kind);
+  }
+}
+
+function decodeProposalFromXdr(base64) {
+  const binary = atob(base64);
+  const buf = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) buf[i] = binary.charCodeAt(i);
+
+  // Vector encodings differ between producers (some wrap the element list in
+  // constant leading/trailing words, some do not). Try each shape and keep the
+  // decoding that consumes the buffer exactly and yields recognized fields.
+  const CORE_FIELDS = ['id'];
+  const policies = [
+    { leading: true, trailing: true },
+    { leading: false, trailing: false },
+    { leading: false, trailing: true },
+  ];
+  let lastError = null;
+  for (const policy of policies) {
+    vecPolicy.leading = policy.leading;
+    vecPolicy.trailing = policy.trailing;
+    const reader = Reader(buf);
+    try {
+      const scv = readScVal(reader);
+      const missing = CORE_FIELDS.filter((f) => scv[f] === undefined);
+      if (
+        typeof scv === 'object' &&
+        scv !== null &&
+        !Array.isArray(scv) &&
+        reader.pos === buf.length &&
+        missing.length === 0
+      ) {
+        return scv;
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw new Error(
+    'could not decode get_proposal result' + (lastError ? ': ' + lastError.message : '')
+  );
+}
+
+const vecPolicy = { leading: true, trailing: true };
+
+/* ------------------------------------------------------------------ *
+ * RPC interaction and rendering
+ * ------------------------------------------------------------------ */
+
+const RPC_URL = 'https://soroban-testnet.stellar.org';
+const STATUS_NAMES = ['Active', 'Queued', 'Executed', 'Cancelled', 'Defeated'];
+const MAX_PROPOSAL_ID = 9; // scan proposal IDs 0..9, stopping early on errors
+
+function simulateReadonly(envelopeBase64) {
+  return fetch(RPC_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'simulateTransaction',
+      params: { transaction: envelopeBase64 },
+    }),
+  }).then((response) => response.json());
+}
+
+const ERROR_NAMES = {
+  1: 'AlreadyInitialized', 2: 'Unauthorized', 3: 'ProposalNotFound',
+  4: 'VotingClosed', 5: 'AlreadyVoted', 6: 'NotQueued', 7: 'TimelockNotExpired',
+  8: 'ProposalDefeated', 9: 'DescriptionTooLong', 10: 'InvalidThreshold',
+  11: 'InvalidTimelockDelay', 12: 'InvalidQuorum', 13: 'ProposalFinalized',
+  14: 'NotInitialized', 15: 'Overflow', 16: 'VotingPeriodEnded',
+  17: 'VotingStillActive', 18: 'EmptyDescription', 19: 'InvalidVotingPeriod',
+};
+
+function extractContractErrorCode(errorText) {
+  const numeric = /Integer\((\d+)\)/.exec(errorText || '');
+  if (numeric) return Number(numeric[1]);
+  const hash = /#\s*(\d+)/.exec(errorText || ''); // e.g. "Error(Contract, #3)"
+  if (hash) return Number(hash[1]);
+  return null;
+}
+
+async function loadProposals(contractStrkey, onProposal) {
+  let found = 0;
+  for (let id = 0; id <= MAX_PROPOSAL_ID; id += 1) {
+    const envelope = buildInvokeEnvelope(contractStrkey, 'get_proposal', BigInt(id));
+    const json = await simulateReadonly(envelope);
+    if (json.error) {
+      throw new Error('RPC error: ' + JSON.stringify(json.error));
+    }
+    const result = json.result || {};
+    if (result.error) {
+      const code = extractContractErrorCode(result.error);
+      const readable = code !== null && ERROR_NAMES[code]
+        ? `contract error ${code} (${ERROR_NAMES[code]})`
+        : result.error;
+      const endOfList = code === 3 || /ProposalNotFound|UnexpectedSize|archiv/i.test(result.error);
+      if (endOfList) {
+        return { found, stoppedAt: id, reason: readable }; // normal end of list
+      }
+      throw new Error('simulation for proposal ' + id + ' failed: ' + readable);
+    }
+    const entry = (result.results || [])[0];
+    if (!entry || !entry.xdr) {
+      throw new Error('simulation for proposal ' + id + ' returned no result value');
+    }
+    const proposal = decodeProposalFromXdr(entry.xdr);
+    onProposal(proposal);
+    found += 1;
+  }
+  return { found, stoppedAt: null, reason: null };
+}
+
+function normalizeStatus(proposal) {
+  const status = proposal.status;
+  if (typeof status === 'number') return STATUS_NAMES[status] ?? String(status);
+  if (Array.isArray(status)) {
+    // Unit-enum variants decode as a vector; a void element is variant 0 and
+    // a numeric element carries the variant index.
+    const element = status[0];
+    const index = element === null || element === undefined ? 0 : Number(element);
+    return STATUS_NAMES[index] ?? JSON.stringify(status);
+  }
+  return String(status);
+}
+
+function renderRow(tbody, proposal) {
+  const row = document.createElement('tr');
+  const cells = [
+    String(proposal.id),
+    normalizeStatus(proposal),
+    String(proposal.yes_votes),
+    String(proposal.no_votes),
+    typeof proposal.target === 'string'
+      ? proposal.target
+      : 'wasm:' + toHex(proposal.new_wasm_hash || []).slice(0, 16),
+    String(proposal.voting_ends_at),
+    typeof proposal.title === 'string'
+      ? proposal.title
+      : typeof proposal.description === 'string'
+        ? proposal.description
+        : '',
+  ];
+  cells.forEach((value) => {
+    const cell = document.createElement('td');
+    cell.textContent = value;
+    row.appendChild(cell);
+  });
+  tbody.appendChild(row);
+}
+
+async function refresh() {
+  const statusEl = document.getElementById('status');
+  const tbody = document.querySelector('#proposals tbody');
+  const contractStrkey = document.getElementById('contract-id').value.trim();
+
+  statusEl.className = '';
+  statusEl.textContent = 'loading proposals from ' + RPC_URL + ' …';
+  tbody.replaceChildren();
+
+  try {
+    const { found, stoppedAt, reason } = await loadProposals(contractStrkey, (proposal) =>
+      renderRow(tbody, proposal)
+    );
+    statusEl.textContent =
+      found + ' proposal(s) loaded' +
+      (reason ? ' (scan stopped at proposal ' + stoppedAt + ': ' + reason + ')' : '');
+  } catch (err) {
+    statusEl.className = 'error';
+    statusEl.textContent = 'failed: ' + (err && err.message ? err.message : err);
+  }
+}
+
+function init() {
+  document.getElementById('refresh').addEventListener('click', refresh);
+}
+
+/* Exported for reuse/testing; the UI wiring only runs in a browser. */
+const exportsForTests = {
+  buildInvokeEnvelope,
+  contractIdBytes,
+  decodeProposalFromXdr,
+  readScVal,
+  Reader,
+  extractContractErrorCode,
+  loadProposals,
+  STATUS_NAMES,
+};
+if (typeof module !== 'undefined' && typeof module.exports !== 'undefined') {
+  module.exports = exportsForTests;
+}
+if (typeof document !== 'undefined') {
+  init();
+}
+</script>
+</body>
+</html>

@@ -101,7 +101,7 @@ while IFS= read -r line; do
     IFS='|' read -ra FIELDS <<< "$trimmed"
     # Clean up whitespace from each field
     for i in "${!FIELDS[@]}"; do
-        FIELDS[$i]="$(echo "${FIELDS[$i]}" | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')"
+        FIELDS[i]="$(echo "${FIELDS[$i]}" | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')"
     done
 
     num_fields=${#FIELDS[@]}
@@ -136,7 +136,10 @@ while IFS= read -r line; do
                 ERRORS=$((ERRORS + 1))
                 continue
             fi
-            # Extract test names from backtick-quoted strings
+            # Extract test names from backtick-quoted strings.
+            # SC2016: single quotes are intentional — the pattern contains PCRE
+            # metacharacters (\K, \w) that must not be interpreted by the shell.
+            # shellcheck disable=SC2016
             test_names=$(echo "$test_name_raw" | grep -oP '`\Ktest_\w+(?=`)' || true)
 
             if [[ -z "$test_names" ]]; then

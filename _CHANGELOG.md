@@ -645,3 +645,20 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 **BREAKING:** None.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes. (Validated against existing patterns; `cargo` not available in this environment to run commands directly.)
+
+## 2025-07-14 — feature/issue-152-shellcheck
+
+### Changes
+
+**scripts/check_claims.sh**
+- Fixed SC2004: removed unnecessary `$` before `i` in array subscript `FIELDS[$i]=` → `FIELDS[i]=` (arithmetic context does not need `$`).
+- Suppressed SC2016 on the `grep -oP` PCRE pattern with a justification comment: single quotes are intentional because the pattern contains PCRE metacharacters (`\K`, `\w`) that must not be expanded by the shell.
+
+**.github/workflows/ci.yml**
+- Added `shellcheck` job using `ludeeus/action-shellcheck@2.0.0` targeting `./scripts`. The job runs independently and does not block the existing `build-and-test` job.
+
+**Why:** The repo had two bash scripts in `scripts/` with no shellcheck in CI. `check_claims.sh` had two shellcheck warnings (SC2004 — unnecessary `$` in arithmetic; SC2016 — false positive on PCRE single-quoted string). The SC2004 warning was a real style issue and was fixed. The SC2016 warning is a false positive because shellcheck cannot distinguish PCRE metacharacters from unexpanded shell variables; it is suppressed with an inline justification comment. `build_fixtures.sh` had no warnings.
+
+**BREAKING:** None.
+
+**Test results:** `shellcheck scripts/build_fixtures.sh scripts/check_claims.sh` → no warnings (exit 0). `bash scripts/check_claims.sh` → OK: All claims audit checks passed.

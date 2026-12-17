@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "admin-target"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1050,6 +1057,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "migration-target"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1722,7 +1736,7 @@ name = "soroban-upgrade-manager"
 version = "0.1.0"
 dependencies = [
  "example-target",
- "proptest",
+ "sha2",
  "soroban-sdk",
  "triple-target",
 ]

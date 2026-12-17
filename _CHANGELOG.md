@@ -696,3 +696,40 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+
+---
+
+## 2025-01-27 — feature/testnet-smoke-test (closes #170)
+
+### Changes
+
+**scripts/testnet_smoke_test.sh** (new file)
+- Automates the full governance upgrade lifecycle on Stellar testnet, matching
+  the "How to reproduce this run" section in README.md.
+- Steps: check prerequisites → configure network → build both WASMs → create
+  and fund account via Friendbot → deploy manager → deploy target v1 →
+  initialize manager (voting_period=20, timelock_delay=20, quorum=1,
+  threshold=51) → verify version=1 → build and upload v2 WASM → propose →
+  vote YES → wait 110 s for voting period → finalize (asserts Queued) →
+  wait 110 s for timelock → execute → verify version=2.
+- Accepts `--source` (key alias), `--network`, and `--help`.
+- Falls back to `SOURCE_KEY` / `NETWORK` from `.env` via `common.sh`.
+- Prints each step with `▶` prefix and each success with `✓`.
+- Exits non-zero (via `set -euo pipefail` and explicit `fail()` calls) on
+  any failure.
+- Prints a summary table on success.
+
+**scripts/common.sh** (new file, also introduced in #172)
+- Included here so this branch is self-contained.
+
+**Why:** The README "How to reproduce" section documents 11 manual steps that
+anyone can follow, but requires copy-pasting many commands. The smoke-test
+script automates all of them so contributors and CI can verify the testnet
+lifecycle end-to-end without manual intervention.
+
+**BREAKING:** None.
+
+**Test results:** `bash -n scripts/testnet_smoke_test.sh` → syntax OK;
+`bash scripts/testnet_smoke_test.sh --help` → prints usage and exits 0;
+`bash scripts/testnet_smoke_test.sh --invalid` → exits 1 with error.
+Full testnet run requires a funded account and ~5 min.

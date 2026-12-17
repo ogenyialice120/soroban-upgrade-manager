@@ -25,7 +25,7 @@ mod governance;
 mod timelock;
 mod types;
 
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
+use soroban_sdk::{contract, contractimpl, vec, Address, BytesN, Env, String, Vec};
 
 use governance::{
     cancel_proposal, cast_vote, create_proposal, delegate, emit_admin_transferred,
@@ -35,7 +35,7 @@ use governance::{
 };
 use timelock::{assert_timelock_passed, ledgers_until_executable};
 use types::{
-    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP,
+    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, MAX_PROPOSALS_PAGE_LIMIT,
 };
 
 // ---------------------------------------------------------------------------
@@ -61,6 +61,7 @@ impl UpgradeManager {
     /// - `timelock_delay`         — Ledgers between finalization and earliest execution. Must be >= 1.
     /// - `quorum`                 — Minimum total votes (YES+NO) required for a proposal to pass. Must be >= 1.
     /// - `approval_threshold_pct` — Percentage of YES/(YES+NO) votes required (1–100).
+    /// - `proposal_min_interval`  — Minimum ledgers between successive proposals from the same address. 0 disables the rate limit.
     ///
     /// # Errors
     /// - `AlreadyInitialized`  — contract storage already contains a Config entry.
@@ -72,6 +73,7 @@ impl UpgradeManager {
         timelock_delay: u32,
         quorum: u32,
         approval_threshold_pct: u32,
+        proposal_min_interval: u32,
     ) -> Result<(), Error> {
         // Prevent front-running: the intended admin must sign.
         admin.require_auth();
@@ -85,6 +87,7 @@ impl UpgradeManager {
             timelock_delay,
             quorum,
             approval_threshold_pct,
+            proposal_min_interval,
         };
         validate_config(&config)?;
 
@@ -119,6 +122,7 @@ impl UpgradeManager {
         timelock_delay: u32,
         quorum: u32,
         approval_threshold_pct: u32,
+        proposal_min_interval: u32,
     ) -> Result<(), Error> {
         require_admin(&env, &caller)?;
 
@@ -127,6 +131,7 @@ impl UpgradeManager {
             timelock_delay,
             quorum,
             approval_threshold_pct,
+            proposal_min_interval,
         };
         validate_config(&config)?;
 
@@ -185,7 +190,15 @@ impl UpgradeManager {
         metadata_hash: BytesN<32>,
     ) -> Result<u64, Error> {
         proposer.require_auth();
-        create_proposal(&env, proposer, target, new_wasm_hash, title, description, metadata_hash)
+        create_proposal(
+            &env,
+            proposer,
+            target,
+            new_wasm_hash,
+            title,
+            description,
+            metadata_hash,
+        )
     }
 
     /// Vote on an active proposal.
@@ -227,11 +240,7 @@ impl UpgradeManager {
     /// # Errors
     /// - `CannotDelegateToSelf` — caller cannot delegate to themselves.
     /// - `HasDelegated`         — delegate has already delegated (no transitive).
-    pub fn delegate(
-        env: Env,
-        caller: Address,
-        delegate_to: Address,
-    ) -> Result<(), Error> {
+    pub fn delegate(env: Env, caller: Address, delegate_to: Address) -> Result<(), Error> {
         delegate(&env, caller, delegate_to)
     }
 
@@ -333,7 +342,7 @@ impl UpgradeManager {
         let count = env
             .storage()
             .instance()
-            .get::<u64>(&DataKey::ProposalCount)
+            .get::<DataKey, u64>(&DataKey::ProposalCount)
             .unwrap_or(0u64);
 
         if offset >= count || limit == 0 {
@@ -341,10 +350,7 @@ impl UpgradeManager {
         }
 
         let limit = limit.min(MAX_PROPOSALS_PAGE_LIMIT);
-        let end = offset
-            .checked_add(limit as u64)
-            .unwrap_or(count)
-            .min(count);
+        let end = offset.checked_add(limit as u64).unwrap_or(count).min(count);
 
         let mut result = Vec::new(&env);
         let mut id = offset;
@@ -387,6 +393,11 @@ impl UpgradeManager {
 // ---------------------------------------------------------------------------
 // Tests — moved to src/test.rs
 // ---------------------------------------------------------------------------
+
+// Tests run as a native binary and need std, even though the library
+// crate is #![no_std] for the WASM target.
+#[cfg(test)]
+extern crate std;
 
 #[cfg(test)]
 mod test;

@@ -179,10 +179,10 @@ pub fn delegation_count(env: &Env, delegate: &Address) -> u32 {
     // the count in a separate counter updated on delegate/revoke.
     // This is stored as DataKey::DelegationCount(delegate) internally via
     // the save/remove_delegation_count helpers.
-    match env.storage().persistent().get::<u32>(&DataKey::DelegationCount(delegate.clone())) {
-        Some(c) => c,
-        None => 0,
-    }
+    env.storage()
+        .persistent()
+        .get::<DataKey, u32>(&DataKey::DelegationCount(delegate.clone()))
+        .unwrap_or_default()
 }
 
 /// Increment the delegation count for `delegate`.
@@ -245,7 +245,7 @@ pub fn delegate(env: &Env, voter: Address, delegate_to: Address) -> Result<(), E
     increment_delegation_count(env, &delegate_to);
 
     env.events().publish(
-        (symbol_short!("delegation"), symbol_short!("delegated")),
+        (symbol_short!("delegat"), symbol_short!("delegated")),
         (voter, delegate_to),
     );
 
@@ -266,10 +266,8 @@ pub fn revoke_delegation(env: &Env, voter: Address) -> Result<(), Error> {
     remove_delegation(env, &voter);
     decrement_delegation_count(env, &delegate);
 
-    env.events().publish(
-        (symbol_short!("delegation"), symbol_short!("revoked")),
-        voter,
-    );
+    env.events()
+        .publish((symbol_short!("delegat"), symbol_short!("revoked")), voter);
 
     Ok(())
 }
@@ -318,6 +316,18 @@ pub fn create_proposal(
     let config = load_config(env)?;
     let current_ledger = env.ledger().sequence();
 
+    // Per-address rate limit: reject if the proposer submitted too recently.
+    // A proposal_min_interval of 0 disables the check entirely.
+    if config.proposal_min_interval > 0 {
+        let rate_key = DataKey::LastProposalLedger(proposer.clone());
+        if let Some(last) = env.storage().persistent().get::<DataKey, u32>(&rate_key) {
+            let gap = current_ledger.saturating_sub(last);
+            if gap < config.proposal_min_interval {
+                return Err(Error::ProposalRateLimitExceeded);
+            }
+        }
+    }
+
     // Snapshot the rules at creation time.
     let voting_ends_at = current_ledger
         .checked_add(config.voting_period)
@@ -346,6 +356,16 @@ pub fn create_proposal(
     };
 
     save_proposal(env, &proposal);
+
+    // Record this ledger as the proposer's most recent successful proposal.
+    // This write is intentionally placed AFTER save_proposal so that failed
+    // validations above (EmptyTitle, rate limit, etc.) do not consume the
+    // proposer's rate-limit window.
+    let rate_key = DataKey::LastProposalLedger(proposer.clone());
+    env.storage().persistent().set(&rate_key, &current_ledger);
+    env.storage()
+        .persistent()
+        .extend_ttl(&rate_key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
 
     // Emit "proposal_created" event.
     env.events().publish(
@@ -392,7 +412,7 @@ pub fn cast_vote(env: &Env, proposal_id: u64, voter: Address, approve: bool) -> 
     }
 
     // Vote weight = 1 (self) + number of delegators.
-    let weight: u32 = 1
+    let weight: u32 = 1u32
         .checked_add(delegation_count(env, &voter))
         .ok_or(Error::Overflow)?;
 

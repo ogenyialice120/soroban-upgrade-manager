@@ -4377,3 +4377,203 @@ mod tests {
         assert_eq!(proposal.no_votes, 1);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Property-based tests for validate_config (issue #203)
+// ---------------------------------------------------------------------------
+//
+// These tests use proptest to generate random (voting_period, timelock_delay,
+// quorum, approval_threshold_pct) tuples and assert that validate_config
+// returns Ok iff all of the following hold:
+//   - voting_period >= 1
+//   - timelock_delay >= 1
+//   - quorum >= 1
+//   - approval_threshold_pct >= 1 && approval_threshold_pct <= 100
+//
+// proptest runs at least 256 cases per test (configured via ProptestConfig).
+// Each test is standalone and does not require a Soroban environment.
+
+#[cfg(test)]
+mod validate_config_proptest {
+    use super::super::governance::validate_config;
+    use super::super::types::{Config, Error};
+    use proptest::prelude::*;
+
+    // Minimum cases per test — issue #203 requires at least 256.
+    const CASES: u32 = 256;
+
+    // ---------------------------------------------------------------------------
+    // Helper
+    // ---------------------------------------------------------------------------
+
+    fn make_config(
+        voting_period: u32,
+        timelock_delay: u32,
+        quorum: u32,
+        approval_threshold_pct: u32,
+    ) -> Config {
+        Config {
+            voting_period,
+            timelock_delay,
+            quorum,
+            approval_threshold_pct,
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Property: validate_config returns Ok iff all fields are valid
+    // ---------------------------------------------------------------------------
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+        /// For any random combination of u32 inputs, validate_config returns
+        /// Ok iff the predicate holds and Err otherwise.
+        #[test]
+        fn test_validate_config_accepts_iff_all_fields_valid(
+            voting_period in 0u32..=u32::MAX,
+            timelock_delay in 0u32..=u32::MAX,
+            quorum in 0u32..=u32::MAX,
+            approval_threshold_pct in 0u32..=u32::MAX,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, approval_threshold_pct);
+            let result = validate_config(&config);
+
+            let should_pass = voting_period >= 1
+                && timelock_delay >= 1
+                && quorum >= 1
+                && (1..=100).contains(&approval_threshold_pct);
+
+            if should_pass {
+                prop_assert!(
+                    result.is_ok(),
+                    "validate_config should accept ({}, {}, {}, {}), got {:?}",
+                    voting_period, timelock_delay, quorum, approval_threshold_pct, result
+                );
+            } else {
+                prop_assert!(
+                    result.is_err(),
+                    "validate_config should reject ({}, {}, {}, {}), got Ok",
+                    voting_period, timelock_delay, quorum, approval_threshold_pct
+                );
+            }
+        }
+
+        /// Valid configs — all fields in-range — always return Ok.
+        #[test]
+        fn test_validate_config_valid_range_always_ok(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert!(
+                validate_config(&config).is_ok(),
+                "valid config ({}, {}, {}, {}) should not be rejected",
+                voting_period, timelock_delay, quorum, approval_threshold_pct
+            );
+        }
+
+        /// voting_period == 0 always returns InvalidVotingPeriod.
+        #[test]
+        fn test_validate_config_zero_voting_period_always_rejected(
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(0, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidVotingPeriod),
+                "voting_period=0 must return InvalidVotingPeriod"
+            );
+        }
+
+        /// timelock_delay == 0 always returns InvalidTimelockDelay.
+        #[test]
+        fn test_validate_config_zero_timelock_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(voting_period, 0, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidTimelockDelay),
+                "timelock_delay=0 must return InvalidTimelockDelay"
+            );
+        }
+
+        /// quorum == 0 always returns InvalidQuorum.
+        #[test]
+        fn test_validate_config_zero_quorum_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(voting_period, timelock_delay, 0, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidQuorum),
+                "quorum=0 must return InvalidQuorum"
+            );
+        }
+
+        /// approval_threshold_pct == 0 always returns InvalidThreshold.
+        #[test]
+        fn test_validate_config_zero_threshold_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, 0);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidThreshold),
+                "approval_threshold_pct=0 must return InvalidThreshold"
+            );
+        }
+
+        /// approval_threshold_pct > 100 always returns InvalidThreshold.
+        #[test]
+        fn test_validate_config_threshold_above_100_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 101u32..=u32::MAX,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidThreshold),
+                "approval_threshold_pct={} (> 100) must return InvalidThreshold",
+                approval_threshold_pct
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Error-priority: voting_period is checked first
+    // ---------------------------------------------------------------------------
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+        /// When voting_period is 0, the error is InvalidVotingPeriod regardless
+        /// of the other fields.
+        #[test]
+        fn test_validate_config_voting_period_checked_first(
+            timelock_delay in 0u32..=u32::MAX,
+            quorum in 0u32..=u32::MAX,
+            approval_threshold_pct in 0u32..=u32::MAX,
+        ) {
+            let config = make_config(0, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidVotingPeriod),
+                "voting_period=0 must always return InvalidVotingPeriod (checked first)"
+            );
+        }
+    }
+}

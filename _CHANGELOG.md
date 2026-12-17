@@ -774,3 +774,58 @@ Covers:
 **BREAKING:** None. New documentation file only.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2026-12-17 — client/dashboard-page-184 (Issue #184)
+
+### Changes
+
+**client/dashboard/index.html** — New file. Single static HTML page providing a
+read-only proposal dashboard backed entirely by vanilla HTML/CSS/JS with no
+external dependencies.
+
+Behavior:
+- Calls `get_proposal` for proposal IDs 0-9 by POSTing a `simulateTransaction`
+  JSON-RPC request to `https://soroban-testnet.stellar.org` with `fetch()`, and
+  stops the scan early once the contract reports `ProposalNotFound`
+  (code 3, including the `Error(Contract, #3)` rendering), surfacing the decoded
+  reason in the status line.
+- Builds the read-only transaction envelope with a hand-rolled minimal XDR
+  writer (~90 lines) — envelope (ENVELOPE_TYPE_TX), one INVOKE_HOST_FUNCTION
+  operation, `InvokeContractArgs` (ScAddress contract case, function name string,
+  single u64 proposal-ID ScVal), empty auth and signatures — so no SDK bundle
+  is needed in the browser.
+- Extracts the 32-byte contract ID payload from the `C...` strkey by decoding
+  RFC 4648 base32 itself (version byte and CRC16 dropped).
+- Decodes the returned ScVal map with a minimal XDR reader covering the ScVal
+  arms the Proposal struct uses (symbols, strings, bytes with 4-byte padding,
+  u32/u64/i128-class ints, addresses with both the contract Hash payload and the
+  account PublicKey union, vectors including their constant-word wrapper
+  variations, maps, bools, void) and renders rows with ID, status (u32 or
+  unit-enum vector -> Active/Queued/Executed/Cancelled/Defeated), YES and NO
+  votes, target (falls back to the WASM hash for the older deployed wasm that
+  lacks the field), voting-end ledger and title/description.
+- The page contains no secrets and performs no signing; it can be opened
+  directly from disk with no server. The script block exports its pure helpers
+  for testing and only wires DOM handlers when `document` exists.
+
+**Why:** The only existing ways to inspect proposal state were CLI invokes or
+block explorers. A zero-dependency static page demonstrates that the read-only
+half of the contract's API is reachable from plain browser JavaScript via
+`simulateTransaction`, giving maintainers a quick read-only dashboard with no
+backend and no private keys.
+
+**BREAKING:** None. New file only; no contract source changed.
+
+**Test results:** Cross-checked against the installed @stellar/stellar-sdk
+13.3.0: strkey-decoded contract ID bytes match `Address.toBuffer()`; the
+hand-built envelope parses with `xdr.TransactionEnvelope.fromXDR` (function name
+`get_proposal`, contract address case `scAddressTypeContract`, single u64 arg,
+zero auth entries); an SDK-built Proposal map (17 fields incl. addresses,
+bytes, u64 id, status vector) round-trips through the page reader with id 7,
+status Queued, votes 4/1, title and voting-end ledger intact. Live testnet run:
+`get_proposal` for ID 0 succeeded and decoded proposal 0 as Executed with 1
+YES / 0 NO votes, voting ending at ledger 5466031 and description
+"upgrade target to v2"; the scan for ID 1 returned contract error 3
+(ProposalNotFound) and stopped cleanly after 1 proposal.

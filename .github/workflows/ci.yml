@@ -55,3 +55,22 @@ jobs:
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
 
+  link-check:
+    name: Markdown Link Check (lychee)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check links in all Markdown files
+        uses: lycheeverse/lychee-action@v2.3.0
+        with:
+          args: >-
+            --config .lychee.toml
+            --no-progress
+            --fail
+            '**/*.md'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+

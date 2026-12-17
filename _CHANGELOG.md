@@ -603,3 +603,26 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 **Why:** The cited test did not prove the auth behavior because it uses `mock_all_auths`, so it cannot demonstrate that `upgrade()` rejects non-manager callers. The auth-rejection claim is instead backed by `test_real_example_target_upgrade_rejects_non_manager`, which runs without `mock_all_auths`.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 69 passed, 0 failed; `bash scripts/check_claims.sh` → OK.
+
+## 2026-12-17 — feature/markdown-link-checker
+
+### Changes
+
+**.github/workflows/ci.yml** — Added `link-check` CI job using the `lycheeverse/lychee-action@v2.3.0` action. The job runs on every push and pull request, checks all `*.md` files, and fails the build on any broken link. `GITHUB_TOKEN` is passed so GitHub API rate limits are avoided for github.com links.
+
+**.lychee.toml** — New configuration file for lychee that:
+- Sets a 30-second timeout and 3 retries to handle flaky external servers.
+- Excludes Stellar Expert testnet transaction links (these may become unreachable when the testnet is reset, and they are archived links documenting a past run rather than live URLs).
+- Excludes the GitHub security reporting tab (requires authentication).
+- Excludes the `soroban-upgrade-safeguard` GitHub repo link (third-party; may not exist permanently).
+- Excludes `img.shields.io` badge URLs (CDN links that sometimes return non-200 for HEAD requests).
+- Excludes `https://soroban-testnet.stellar.org` (JSON-RPC endpoint that only accepts POST and answers GET with 405, so it cannot be checked as a plain URL).
+- Accepts HTTP 200 and 206 as valid responses.
+
+**README.md / docs/walkthrough.md** — Updated the Stellar CLI documentation link in both files: the old `developer-tools` docs path returns 404 because the Stellar docs site moved the page; the links now point to the current page under `docs/tools/stellar-cli`, so the new link check passes without an exclusion.
+
+**Why:** No CI step verified that documentation links remain valid. Broken internal links silently mislead contributors; broken external links erode trust in the docs. `lychee` (via `lycheeverse/lychee-action`) is a fast link checker that handles both relative file paths and external URLs, with configurable exclusions for links that are intentionally archived, require authentication, or are POST-only RPC endpoints. Enabling the check surfaced one genuinely stale external link (the moved Stellar CLI docs page), which was fixed rather than excluded.
+
+**Test results:** Scripted verification of every relative path and heading anchor in all six `.md` files → all resolve. `curl` reachability check of every external URL referenced outside code blocks → all return 200 except the documented exclusions (testnet explorer tx links, GitHub security tab, shields.io badges, third-party safeguard repo, POST-only testnet RPC host). `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 69 passed, 0 failed.
+
+Closes #150

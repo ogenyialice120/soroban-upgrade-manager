@@ -774,3 +774,56 @@ Covers:
 **BREAKING:** None. New documentation file only.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2026-12-17 — client/event-listener-183 (Issue #183)
+
+### Changes
+
+**client/node-scripts/listen_events.js** — New file. Event-listening example
+that polls the Soroban RPC `getEvents` method for contract events and prints a
+human-readable description of each one.
+
+Behavior:
+- Connects to `rpc.Server` (default endpoint: `https://soroban-testnet.stellar.org`,
+  overridable via `RPC_URL`) and filters events by the manager contract ID
+  (`CONTRACT_ID`, defaulting to the testnet deployment recorded in README.md).
+- Seeds the scan at `latestLedger - LOOKBACK_LEDGERS`, then polls every
+  `POLL_MS` (default 5000) using the SDK's paging cursor, deduplicating event
+  IDs so overlapping cursor pages are never printed twice.
+- Decodes both topic Symbols (`sdk.scValToNative`) into a readable event name
+  (`proposal/created`, `vote/cast`, `proposal/finalized`, `proposal/cancelled`,
+  `proposal/executed`, `contract/init`, `config/updated`, `admin/transfer`,
+  plus the `delegat/delegated` and `delegat/revoked` delegation events) and
+  decodes each data payload into native values (BigInt ids, strkey addresses,
+  booleans, WASM hashes as hex).
+- Prints one line per event with ledger number, close time, event name,
+  decoded payload description and originating transaction hash. Unknown events
+  are printed generically instead of crashing the loop.
+- Exports `printEvent`/`eventName`/`decodeData` when required as a module so
+  other client scripts can reuse the decoding; runs the polling loop only when
+  executed directly.
+
+**client/package.json** / **client/package.json.lock (package-lock.json)** — New
+files. Minimal manifest pinning `@stellar/stellar-sdk` ^13.3.0 with `npm run
+listen` wiring, plus the lockfile for reproducible installs. `node_modules/` is
+not committed.
+
+**Why:** The contract publishes an event for every state transition
+(`proposal_created`, `vote_cast`, `proposal_finalized`, `proposal_cancelled`,
+`proposal_executed`, `config_updated`, `admin_transferred`, `contract_init`),
+but the repository contained no client-side example showing how to consume them.
+Reviewers and operators had no way to watch governance activity in real time;
+this script demonstrates the polling pattern with working topic/payload decoding.
+
+**BREAKING:** None. New client files only; no contract source changed.
+
+**Test results:** `npm install --prefix client` -> installed @stellar/stellar-sdk
+13.3.0; `node --check client/node-scripts/listen_events.js` -> syntax OK;
+`node client/node-scripts/listen_events.js` -> connected to testnet RPC
+(latest ledger 6300554) and started polling, finding no recent events because
+the deployed contract has been idle; synthetic ScVal fixtures for all 11 event
+shapes (topics + payload vectors) were decoded and printed with correct
+readable names, ids, addresses, vote weight, status mapping (u32 -> Queued) and
+hex WASM hash.

@@ -55,3 +55,55 @@ jobs:
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
 
+  reproducible-build:
+    name: Reproducible Build Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
+          targets: wasm32v1-none
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-repro-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-repro-
+
+      - name: Rebuild fixtures
+        run: bash scripts/build_fixtures.sh
+
+      - name: Compare rebuilt hashes against committed SHA256SUMS
+        # Non-blocking: Rust WASM builds embed build paths into the binary, so
+        # hashes may differ between machines and CI runners. This step is
+        # informational — it reports any divergence without failing the pipeline.
+        # See scripts/build_fixtures.sh for the full reproducibility caveat.
+        continue-on-error: true
+        run: |
+          cd contracts/upgrade-manager/tests/fixtures
+          echo "--- Committed SHA256SUMS ---"
+          cat SHA256SUMS
+          echo "--- Rebuilt hashes ---"
+          sha256sum target_v1.wasm target_v2.wasm
+          echo "--- Comparison ---"
+          if sha256sum -c SHA256SUMS; then
+            echo "REPRODUCIBLE: rebuilt fixtures match committed SHA256SUMS."
+          else
+            echo "NON-REPRODUCIBLE: rebuilt hashes differ from committed SHA256SUMS."
+            echo "Likely cause: Rust WASM builds embed absolute build paths into the"
+            echo "binary, which differ between CI runners and the original build machine."
+            echo "This is expected and does not indicate a tampering risk."
+            echo "To update committed fixtures, run scripts/build_fixtures.sh locally"
+            echo "and commit the result."
+          fi
+

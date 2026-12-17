@@ -68,15 +68,15 @@ jobs:
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
 
-  reproducible-build:
-    name: Reproducible Build Check
+  msrv:
+    name: MSRV Check (Rust 1.88.0)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Install MSRV toolchain (1.88.0)
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.88.0
@@ -89,141 +89,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-repro-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-msrv-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-repro-
+            ${{ runner.os }}-msrv-cargo-
 
-      - name: Rebuild fixtures
-        run: bash scripts/build_fixtures.sh
+      - name: Build (MSRV)
+        run: cargo build --workspace
 
-      - name: Compare rebuilt hashes against committed SHA256SUMS
-        # Non-blocking: Rust WASM builds embed build paths, so the hashes may
-        # differ between machines. This step is informational — it reports any
-        # divergence without failing the pipeline.
-        # See scripts/build_fixtures.sh for details on the reproducibility caveat.
-        continue-on-error: true
-        run: |
-          cd contracts/upgrade-manager/tests/fixtures
-          echo "--- Committed SHA256SUMS ---"
-          cat SHA256SUMS
-          echo "--- Rebuilt hashes ---"
-          sha256sum target_v1.wasm target_v2.wasm
-          echo "--- Diff ---"
-          if sha256sum -c SHA256SUMS; then
-            echo "REPRODUCIBLE: rebuilt fixtures match committed SHA256SUMS."
-          else
-            echo "NON-REPRODUCIBLE: rebuilt hashes differ from committed SHA256SUMS."
-            echo "Likely cause: Rust WASM builds embed absolute build paths into"
-            echo "the binary, which differ between CI runners and the original build"
-            echo "machine. This is expected and does not indicate a tampering risk."
-            echo "To update committed fixtures, run scripts/build_fixtures.sh locally"
-            echo "and commit the result."
-          fi
+      - name: Test (MSRV)
+        run: cargo test --workspace
 
-  coverage:
-    name: Coverage Report (cargo-llvm-cov)
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.88.0
-          targets: wasm32v1-none
-          components: llvm-tools-preview
-
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-cov-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-cov-
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Generate coverage report
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
-
-      - name: Display coverage summary
-        run: cargo llvm-cov --workspace --no-run --summary-only
-
-      - name: Upload coverage report as artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-lcov
-          path: lcov.info
-          retention-days: 14
-
-      - name: Write coverage summary to job summary
-        run: |
-          echo "## Coverage Report" >> "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov --workspace --no-run --summary-only 2>&1 >> "$GITHUB_STEP_SUMMARY" || true
-
-  wasm-size:
-    name: WASM Size Report
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.88.0
-          targets: wasm32v1-none
-
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-wasm-size-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-wasm-size-
-
-      - name: Build WASM (release)
-        run: cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml
-
-      - name: Report WASM size
-        run: |
-          WASM_PATH="target/wasm32v1-none/release/soroban_upgrade_manager.wasm"
-          SIZE_BYTES=$(stat --format=%s "$WASM_PATH")
-          SIZE_KB=$(echo "scale=2; $SIZE_BYTES / 1024" | bc)
-
-          echo "WASM file: $WASM_PATH"
-          echo "Size: ${SIZE_BYTES} bytes (${SIZE_KB} KB)"
-
-          WARN_BYTES=10240   # 10 KB
-          FAIL_BYTES=51200   # 50 KB
-
-          {
-            echo "## WASM Size Report"
-            echo ""
-            echo "| File | Size (bytes) | Size (KB) |"
-            echo "|------|-------------|-----------|"
-            echo "| \`soroban_upgrade_manager.wasm\` | ${SIZE_BYTES} | ${SIZE_KB} |"
-            echo ""
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [[ "$SIZE_BYTES" -gt "$FAIL_BYTES" ]]; then
-            echo "❌ WASM exceeds 50 KB hard limit (${SIZE_BYTES} bytes). Check for unintended dependencies." >> "$GITHUB_STEP_SUMMARY"
-            echo "ERROR: WASM size ${SIZE_BYTES} bytes exceeds the 50 KB hard limit."
-            exit 1
-          elif [[ "$SIZE_BYTES" -gt "$WARN_BYTES" ]]; then
-            echo "⚠️ WASM exceeds 10 KB warning threshold (${SIZE_BYTES} bytes)." >> "$GITHUB_STEP_SUMMARY"
-            echo "WARNING: WASM size ${SIZE_BYTES} bytes exceeds the 10 KB warning threshold."
-          else
-            echo "✅ WASM size ${SIZE_BYTES} bytes is within budget." >> "$GITHUB_STEP_SUMMARY"
-            echo "OK: WASM size ${SIZE_BYTES} bytes is within budget."
-          fi

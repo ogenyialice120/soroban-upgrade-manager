@@ -1,7 +1,8 @@
 use soroban_sdk::{symbol_short, vec, Address, BytesN, Env, String};
 
 use crate::types::{
-    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, PERSISTENT_TTL_BUMP,
+    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, MAX_DESCRIPTION_LEN,
+    MAX_THRESHOLD_PCT, MAX_TITLE_LEN, MIN_THRESHOLD_PCT, PERSISTENT_TTL_BUMP,
 };
 
 // ---------------------------------------------------------------------------
@@ -85,7 +86,9 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
     if config.quorum == 0 {
         return Err(Error::InvalidQuorum);
     }
-    if config.approval_threshold_pct == 0 || config.approval_threshold_pct > 100 {
+    if config.approval_threshold_pct < MIN_THRESHOLD_PCT
+        || config.approval_threshold_pct > MAX_THRESHOLD_PCT
+    {
         return Err(Error::InvalidThreshold);
     }
     Ok(())
@@ -297,11 +300,11 @@ pub fn create_proposal(
     description: String,
     metadata_hash: BytesN<32>,
 ) -> Result<u64, Error> {
-    // Validate title (1-128 bytes).
+    // Validate title (1–MAX_TITLE_LEN bytes).
     if title.is_empty() {
         return Err(Error::EmptyTitle);
     }
-    if title.len() > 128 {
+    if title.len() > MAX_TITLE_LEN {
         return Err(Error::TitleTooLong);
     }
 
@@ -309,7 +312,7 @@ pub fn create_proposal(
     if description.is_empty() {
         return Err(Error::EmptyDescription);
     }
-    if description.len() > 256 {
+    if description.len() > MAX_DESCRIPTION_LEN {
         return Err(Error::DescriptionTooLong);
     }
 

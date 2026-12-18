@@ -42,6 +42,22 @@ pub const PERSISTENT_TTL_BUMP: u32 = 2_592_000;
 /// Limits gas cost of reading multiple proposal entries from storage.
 pub const MAX_PROPOSALS_PAGE_LIMIT: u32 = 50;
 
+/// Maximum allowed byte length for a proposal description.
+/// Descriptions longer than this are rejected with `Error::DescriptionTooLong`.
+pub const MAX_DESCRIPTION_LEN: u32 = 256;
+
+/// Maximum allowed byte length for a proposal title.
+/// Titles longer than this are rejected with `Error::TitleTooLong`.
+pub const MAX_TITLE_LEN: u32 = 128;
+
+/// Maximum valid value for `approval_threshold_pct` (100 = unanimous).
+/// Values above this are rejected with `Error::InvalidThreshold`.
+pub const MAX_THRESHOLD_PCT: u32 = 100;
+
+/// Minimum valid value for `approval_threshold_pct`.
+/// Zero is rejected with `Error::InvalidThreshold`.
+pub const MIN_THRESHOLD_PCT: u32 = 1;
+
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------

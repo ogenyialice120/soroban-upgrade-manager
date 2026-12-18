@@ -978,3 +978,25 @@ The test calls `setup()` to initialize the contract (voting_period=100, timelock
 **Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 96 passed, 0 failed.
 
 Closes #66
+
+## 2026-12-18 — client/cancel-script-190 (Issue #190)
+
+### Changes
+
+**client/node-scripts/cancel.js** — New script. Cancels an Active or Queued proposal by building a `cancel(caller, proposal_id)` contract invocation with the admin address as `caller`, loading the admin account from RPC, signing the transaction with the admin secret key (`ADMIN_SECRET_KEY` / `STELLAR_SECRET_KEY`, or the first `S...` argument), submitting it, and polling until the transaction settles. Prints the cancelled proposal ID and the transaction hash on success. Contract ID and proposal ID come from arguments or env vars; `RPC_URL` / `SOROBAN_RPC_URL` and `NETWORK_PASSPHRASE` default to testnet. Failure paths print decoded messages: `Unauthorized` when the signer is not the stored admin, `ProposalFinalized` when the proposal is already Executed/Cancelled/Defeated, and `ProposalNotFound` for an unknown ID, each followed by an actionable hint.
+
+**client/node-scripts/common.js** — New shared helper: env/argument parsing (including the admin secret key conventions), RPC server construction, the read-only simulation helper, and `u64` ScVal conversion for proposal IDs.
+
+**client/node-scripts/errors.js** — New shared error decoder mapping the contract's numeric error codes (`#[contracterror]` in `types.rs`) to names and hints; `cancel.js` uses it to surface clear messages instead of raw result codes.
+
+**client/node-scripts/package.json** — New manifest pinning the `@stellar/stellar-sdk` dependency for the scripts directory.
+
+**client/node-scripts/README.md** — New usage documentation for the scripts directory: setup, env-var table (including the admin secret key), and the cancel example.
+
+**Why:** The client examples had no write-path sample for the admin operations; `cancel` is the admin action that requires a signature (`caller` must equal the stored admin and must sign), so it is the operation where a signed-transaction example matters most. The script completes the admin-operation examples and demonstrates submit-and-poll handling plus error decoding for `Unauthorized` and `ProposalFinalized`.
+
+**BREAKING:** None. New files only; no contract source files were modified.
+
+**Test results:** `node --check` clean for every new `.js` file; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (115 passed, 0 failed), and `bash scripts/check_claims.sh` all pass on the branch point (no Rust files touched by this change).
+
+Closes #190

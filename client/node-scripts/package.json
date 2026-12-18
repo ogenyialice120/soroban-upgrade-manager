@@ -1,10 +1,16 @@
 {
-  "name": "soroban-upgrade-manager-node-scripts",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Node.js client scripts for interacting with the soroban-upgrade-manager contract on testnet.",
-  "license": "MIT",
+  "name": "soroban-upgrade-manager-scripts",
+  "version": "1.0.0",
+  "description": "Node.js scripts for interacting with the Soroban Upgrade Manager contract",
+  "main": "propose_and_vote.js",
+  "scripts": {
+    "propose-and-vote": "node propose_and_vote.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "dependencies": {
-    "@stellar/stellar-sdk": "^13.0.0"
-  }
+    "@stellar/stellar-sdk": "12.3.0"
+  },
+  "license": "MIT"
 }

@@ -22,18 +22,17 @@ Requires Node 18+ and a reachable Soroban RPC endpoint (testnet by default).
 | `RPC_URL` (or `SOROBAN_RPC_URL`) | all scripts | Soroban RPC URL. Defaults to testnet `https://soroban-testnet.stellar.org:443`. |
 | `NETWORK_PASSPHRASE` | all scripts | Network passphrase; defaults to Testnet. |
 
-## get_proposal.js — read a proposal
+## check_timelock.js — read timelock status
 
 ```bash
-CONTRACT_ID=CB... PROPOSAL_ID=0 node get_proposal.js
-# or: node get_proposal.js CB... 0
+CONTRACT_ID=CB... PROPOSAL_ID=0 node check_timelock.js
 ```
 
-Simulates `get_proposal` and prints every proposal field: id, status, title,
-description, target, wasm/metadata hashes, proposer, ledger timestamps
-(`created_at`, `voting_ends_at`, `executable_at`), vote counts (`yes_votes`,
-`no_votes`), and the four config snapshot fields. A missing proposal prints a
-`ProposalNotFound` message and exits non-zero.
+Simulates `time_until_executable` and prints either `N ledgers remaining`
+together with the approximate wall-clock wait (ledgers × 5 seconds, formatted
+as hours/minutes) or `Execution is permitted` when the returned count is 0,
+meaning `execute()` may be called on the proposal now. Unknown proposal IDs
+print a decoded `ProposalNotFound` message and exit non-zero.
 
 ## Shared modules
 

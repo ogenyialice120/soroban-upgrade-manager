@@ -978,3 +978,25 @@ The test calls `setup()` to initialize the contract (voting_period=100, timelock
 **Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 96 passed, 0 failed.
 
 Closes #66
+
+## 2026-12-18 — client/check-timelock-script-192 (Issue #192)
+
+### Changes
+
+**client/node-scripts/check_timelock.js** — New script. Calls the read-only `time_until_executable(proposal_id)` entry point through `server.simulateTransaction` around a throwaway source account, so no key is loaded and nothing is signed or submitted. Accepts the contract ID and proposal ID from arguments or env vars (`CONTRACT_ID` / `SOROBAN_CONTRACT_ID`, `PROPOSAL_ID`); uses `RPC_URL` / `SOROBAN_RPC_URL` (testnet default) and `NETWORK_PASSPHRASE`. Prints `N ledgers remaining` plus the approximate wait converted to wall-clock time (ledgers × 5 seconds, formatted as hours and minutes) while the timelock is still running, and `Execution is permitted` when the returned `u32` is 0. Unknown proposal IDs print a decoded `ProposalNotFound` message with a non-zero exit.
+
+**client/node-scripts/common.js** — New shared helper: env/argument parsing, RPC server construction, the read-only simulation helper, and `u64` ScVal conversion for proposal IDs.
+
+**client/node-scripts/errors.js** — New shared error decoder mapping the contract's numeric error codes (`#[contracterror]` in `types.rs`) to names and actionable hints, used for clear failure messages.
+
+**client/node-scripts/package.json** — New manifest pinning the `@stellar/stellar-sdk` dependency for the scripts directory.
+
+**client/node-scripts/README.md** — New usage documentation for the scripts directory: setup, env-var table, and the check_timelock example.
+
+**Why:** `time_until_executable` was documented only in the README API table; there was no client example showing how to poll the timelock from JavaScript. Because the function returns raw ledger counts, users also needed the ledgers-to-time conversion (5 seconds per ledger) to know when to come back and execute. The script provides both the simulation-based read and the approximate wait formatting.
+
+**BREAKING:** None. New files only; no contract source files were modified.
+
+**Test results:** `node --check` clean for every new `.js` file; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (115 passed, 0 failed), and `bash scripts/check_claims.sh` all pass on the branch point (no Rust files touched by this change).
+
+Closes #192

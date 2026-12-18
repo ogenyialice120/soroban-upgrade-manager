@@ -1,0 +1,74 @@
+# typos.toml — configuration for the `typos` spell checker
+# https://github.com/crate-ci/typos
+#
+# Run locally:
+#   cargo install typos-cli
+#   typos
+#
+# Or check only documentation files:
+#   typos *.md docs/ CONTRIBUTING.md SECURITY.md _CHANGELOG.md
+
+[default.extend-words]
+# Blockchain / Stellar / Soroban domain terms
+Soroban     = "Soroban"
+soroban     = "soroban"
+Stellar     = "Stellar"
+stellar     = "stellar"
+WASM        = "WASM"
+wasm        = "wasm"
+WASMs       = "WASMs"
+wasms       = "wasms"
+wasm32      = "wasm32"
+timelock    = "timelock"
+Timelock    = "Timelock"
+timelocked  = "timelocked"
+quorum      = "quorum"
+Quorum      = "Quorum"
+sybil       = "sybil"
+Sybil       = "Sybil"
+multisig    = "multisig"
+Multisig    = "Multisig"
+DAO         = "DAO"
+testnet     = "testnet"
+Testnet     = "Testnet"
+upgradable  = "upgradable"
+Upgradable  = "Upgradable"
+
+# Rust / Cargo ecosystem terms
+rlib        = "rlib"
+cdylib      = "cdylib"
+rustup      = "rustup"
+clippy      = "clippy"
+rustfmt     = "rustfmt"
+testutils   = "testutils"
+vec         = "vec"
+
+# Governance / proposal lifecycle terms
+finalize    = "finalize"
+finalized   = "finalized"
+finalizes   = "finalized"
+finalization = "finalization"
+proposer    = "proposer"
+proposers   = "proposers"
+
+# Project-specific identifiers (contract names, branch names, etc.)
+TimelockController  = "TimelockController"
+TimelockNotExpired  = "TimelockNotExpired"
+UpgradableTarget    = "UpgradableTarget"
+
+[default.extend-words]
+# Tool and author names that typos may not recognise
+dtolnay     = "dtolnay"
+sha256sum   = "sha256sum"
+machete     = "machete"
+lychee      = "lychee"
+cspell      = "cspell"
+
+[files]
+# Only check files that exist in the repository root and docs/
+extend-exclude = [
+    "target/",
+    "Cargo.lock",
+    ".git/",
+    "contracts/upgrade-manager/tests/fixtures/",
+]

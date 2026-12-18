@@ -117,7 +117,7 @@ The voting period (`voting_period` ledgers) runs from proposal creation to
 ### Prerequisites
 
 - [Rust](https://rustup.rs/)
-- [Stellar CLI](https://developers.stellar.org/docs/tools/developer-tools/stellar-cli) (`stellar` v22+)
+- [Stellar CLI](https://developers.stellar.org/docs/tools/stellar-cli) (`stellar` v22+)
 
 ### Build
 

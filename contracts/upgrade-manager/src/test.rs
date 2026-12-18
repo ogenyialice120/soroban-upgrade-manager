@@ -130,6 +130,78 @@ mod error_target_contract {
     }
 }
 
+/// A target contract whose upgrade() PANICS unconditionally.
+/// Exercises the panic/trap rollback path of the cross-contract call in
+/// `invoke_upgrade`: the host catches the panic, aborts the transaction,
+/// and reverts the manager's pre-call `proposal.status = Executed` write.
+#[cfg(test)]
+mod panicking_target_contract {
+    use soroban_sdk::{contract, contractimpl, BytesN, Env};
+
+    #[contract]
+    pub struct PanickingTarget;
+
+    #[contractimpl]
+    impl PanickingTarget {
+        pub fn version(_env: Env) -> u32 {
+            1
+        }
+
+        /// Has the expected `upgrade(BytesN<32>)` signature, but panics
+        /// before performing `update_current_contract_wasm`.
+        pub fn upgrade(_env: Env, _new_wasm_hash: BytesN<32>) {
+            panic!("simulated panic inside target upgrade");
+        }
+    }
+}
+
+/// A target contract whose upgrade() performs several storage reads and writes
+/// before calling update_current_contract_wasm, simulating a migration that
+/// consumes a meaningful portion of the compute budget.
+#[cfg(test)]
+mod budget_consuming_target_contract {
+    use soroban_sdk::{contract, contractimpl, symbol_short, Address, BytesN, Env};
+
+    #[contract]
+    pub struct BudgetConsumingTarget;
+
+    #[contractimpl]
+    impl BudgetConsumingTarget {
+        pub fn __constructor(env: Env, manager: Address) {
+            env.storage()
+                .instance()
+                .set(&symbol_short!("manager"), &manager);
+        }
+
+        pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) {
+            let manager: Address = env
+                .storage()
+                .instance()
+                .get(&symbol_short!("manager"))
+                .expect("manager not set");
+            manager.require_auth();
+
+            // Simulate migration work: write and read back several storage entries.
+            for i in 0u32..8u32 {
+                env.storage().instance().set(&i, &i);
+            }
+            for i in 0u32..8u32 {
+                let _: u32 = env
+                    .storage()
+                    .instance()
+                    .get(&i)
+                    .expect("migration key must exist");
+            }
+
+            env.deployer().update_current_contract_wasm(new_wasm_hash);
+        }
+
+        pub fn version(_env: Env) -> u32 {
+            1
+        }
+    }
+}
+
 // -----------------------------------------------------------------------
 // Main test module
 // -----------------------------------------------------------------------
@@ -141,16 +213,18 @@ mod tests {
     use soroban_sdk::{
         symbol_short,
         testutils::{Address as _, Events, Ledger},
-        Address, BytesN, Env, String, Symbol,
+        Address, BytesN, Env, InvokeError, String, Symbol, TryFromVal,
     };
     use triple_target::{TripleTarget, TripleTargetClient};
 
     use crate::types::{DataKey, Error, ProposalStatus, INSTANCE_TTL_BUMP, PERSISTENT_TTL_BUMP};
 
+    use super::budget_consuming_target_contract::BudgetConsumingTarget;
     use super::error_target_contract::ErrorTarget;
     use super::fixture_target_contract::{FixtureTarget, FixtureTargetClient};
     use super::mock_target_contract::MockTarget;
     use super::no_upgrade_contract::NoUpgradeFn;
+    use super::panicking_target_contract::{PanickingTarget, PanickingTargetClient};
 
     // -----------------------------------------------------------------------
     // Helpers
@@ -221,6 +295,21 @@ mod tests {
                     && topics.get(1).is_some_and(|v| v.shallow_eq(&want1))
             })
             .count()
+    }
+
+    fn event_data(env: &Env, topic0_sym: Symbol, topic1_sym: Symbol) -> soroban_sdk::Val {
+        use soroban_sdk::IntoVal;
+        let want0: soroban_sdk::Val = topic0_sym.into_val(env);
+        let want1: soroban_sdk::Val = topic1_sym.into_val(env);
+        env.events()
+            .all()
+            .iter()
+            .find(|(_, topics, _)| {
+                topics.get(0).is_some_and(|v| v.shallow_eq(&want0))
+                    && topics.get(1).is_some_and(|v| v.shallow_eq(&want1))
+            })
+            .map(|(_, _, data)| data)
+            .expect("missing event with expected topics")
     }
 
     // -----------------------------------------------------------------------
@@ -336,6 +425,20 @@ mod tests {
         assert!(
             matches!(result, Err(Ok(Error::ProposalNotFound))),
             "get_proposal(0) on empty state must return ProposalNotFound, got: {result:?}"
+        );
+    }
+
+    /// get_proposal with an unknown proposal ID returns ProposalNotFound.
+    ///
+    /// `get_proposal` delegates to `load_proposal`, which returns
+    /// `Error::ProposalNotFound` when `DataKey::Proposal(id)` is absent.
+    #[test]
+    fn test_get_proposal_unknown_id_fails() {
+        let (_, _, _, client) = setup();
+        let result = client.try_get_proposal(&999u64);
+        assert!(
+            matches!(result, Err(Ok(Error::ProposalNotFound))),
+            "get_proposal(999) on empty state must return ProposalNotFound, got: {result:?}"
         );
     }
 
@@ -882,6 +985,64 @@ mod tests {
         assert_eq!(client.try_finalize(&id), Err(Ok(Error::VotingStillActive)));
     }
 
+    /// Threshold boundary check: exact percentage match passes (>= not >).
+    ///
+    /// `finalize_voting` uses `(yes_votes * 100) >= (total_votes * threshold_pct)`.
+    /// With quorum=5, threshold=60, 3 YES and 2 NO: 3*100=300 >= 5*60=300 — the
+    /// `>=` operator means the exact boundary passes. This test verifies that
+    /// a proposal at exactly the threshold percentage is finalized as Queued, not
+    /// Defeated.
+    #[test]
+    fn test_threshold_exact_boundary_passes() {
+        let env = Env::default();
+        env.mock_all_auths();
+        // quorum=5, threshold=60: 3 YES + 2 NO = total 5, 3*100=300 >= 5*60=300 → passes.
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &100u32, &17_280u32, &5u32, &60u32, &0u32);
+
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "threshold boundary"),
+            &desc(&env, "60% threshold boundary test"),
+            &zero_hash(&env),
+        );
+
+        // Cast 3 YES and 2 NO votes: total = 5 (meets quorum), yes% = 60% (== threshold).
+        for _ in 0..3 {
+            client.vote(&Address::generate(&env), &id, &true);
+        }
+        for _ in 0..2 {
+            client.vote(&Address::generate(&env), &id, &false);
+        }
+
+        let p = client.get_proposal(&id);
+        assert_eq!(p.yes_votes, 3, "must have 3 YES votes");
+        assert_eq!(p.no_votes, 2, "must have 2 NO votes");
+
+        // Advance past the voting period (voting_period=100).
+        const ADVANCE: u32 = 101;
+        const BUMP: u32 = ADVANCE + 30_000;
+        env.as_contract(&cid, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+
+        // 60% == threshold (>=), so the proposal must be Queued, not Defeated.
+        assert_eq!(
+            client.finalize(&id),
+            ProposalStatus::Queued,
+            "exact threshold boundary (60% == 60%) must pass and produce Queued"
+        );
+    }
+
     #[test]
     fn test_finalize_passes_with_quorum() {
         let (env, admin, cid, client) = setup();
@@ -920,7 +1081,47 @@ mod tests {
         assert_eq!(client.finalize(&id), ProposalStatus::Defeated);
     }
 
-    /// Quorum met entirely by NO votes → Defeated (0% YES < 51% threshold).
+    /// When quorum is u32::MAX no realistic vote count can reach it, so finalize
+    /// must always return Defeated regardless of the YES/NO split.
+    #[test]
+    fn test_max_quorum_always_defeated() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        // quorum = u32::MAX: total_votes can never reach this in practice.
+        client.initialize(&admin, &100u32, &100u32, &u32::MAX, &51u32, &0u32);
+
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "max quorum"),
+            &desc(&env, "quorum is u32::MAX — always defeated"),
+            &zero_hash(&env),
+        );
+        for _ in 0..3 {
+            client.vote(&Address::generate(&env), &id, &true);
+        }
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&cid, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+
+        assert_eq!(
+            client.finalize(&id),
+            ProposalStatus::Defeated,
+            "quorum=u32::MAX must always produce Defeated"
+        );
+    }
+
     #[test]
     fn test_finalize_defeated_all_no_votes() {
         let (env, admin, cid, client) = setup();
@@ -938,6 +1139,190 @@ mod tests {
         }
         advance_past_voting(&env, &cid, id);
         assert_eq!(client.finalize(&id), ProposalStatus::Defeated);
+    }
+
+    /// With approval_threshold_pct = 100, every vote must be YES for the
+    /// proposal to pass. A single NO vote causes Defeated.
+    ///
+    /// `finalize_voting` checks `(yes_votes * 100) >= (total_votes * threshold)`.
+    /// With threshold = 100 this collapses to `yes_votes >= total_votes`.
+    #[test]
+    fn test_threshold_100_requires_unanimous() {
+        // --- Proposal A: 3 YES, 0 NO → must pass (Queued) ---
+        {
+            let env = Env::default();
+            env.mock_all_auths();
+            let cid = env.register(UpgradeManager, ());
+            let client = UpgradeManagerClient::new(&env, &cid);
+            let admin = Address::generate(&env);
+            client.initialize(&admin, &100u32, &100u32, &3u32, &100u32, &0u32);
+
+            let target = Address::generate(&env);
+            let id = client.propose_upgrade(
+                &admin,
+                &target,
+                &zero_hash(&env),
+                &title(&env, "unanimous A"),
+                &desc(&env, "threshold 100 all YES"),
+                &zero_hash(&env),
+            );
+            for _ in 0..3 {
+                client.vote(&Address::generate(&env), &id, &true);
+            }
+            const BUMP: u32 = 50_000;
+            env.as_contract(&cid, || {
+                env.storage().instance().extend_ttl(BUMP, BUMP);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+            });
+            env.ledger().with_mut(|l| l.sequence_number += 101);
+            assert_eq!(
+                client.finalize(&id),
+                ProposalStatus::Queued,
+                "3 YES with threshold=100 must be Queued"
+            );
+        }
+
+        // --- Proposal B: 2 YES, 1 NO → must fail (Defeated) ---
+        {
+            let env = Env::default();
+            env.mock_all_auths();
+            let cid = env.register(UpgradeManager, ());
+            let client = UpgradeManagerClient::new(&env, &cid);
+            let admin = Address::generate(&env);
+            client.initialize(&admin, &100u32, &100u32, &3u32, &100u32, &0u32);
+
+            let target = Address::generate(&env);
+            let id = client.propose_upgrade(
+                &admin,
+                &target,
+                &zero_hash(&env),
+                &title(&env, "unanimous B"),
+                &desc(&env, "threshold 100 one NO"),
+                &zero_hash(&env),
+            );
+            for _ in 0..2 {
+                client.vote(&Address::generate(&env), &id, &true);
+            }
+            client.vote(&Address::generate(&env), &id, &false);
+            const BUMP: u32 = 50_000;
+            env.as_contract(&cid, || {
+                env.storage().instance().extend_ttl(BUMP, BUMP);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+            });
+            env.ledger().with_mut(|l| l.sequence_number += 101);
+            assert_eq!(
+                client.finalize(&id),
+                ProposalStatus::Defeated,
+                "2 YES + 1 NO with threshold=100 must be Defeated"
+            );
+        }
+    }
+
+    /// With approval_threshold_pct = 1 (the minimum valid threshold), a single
+    /// YES vote passes once quorum is met, while 0 YES votes is still Defeated.
+    ///
+    /// `finalize_voting` checks `(yes_votes * 100) >= (total_votes * threshold)`.
+    /// With threshold = 1 and quorum = 3:
+    /// - 1 YES + 2 NO → 100 >= 3 → Queued
+    /// - 0 YES + 3 NO → 0 >= 3 is false → Defeated
+    #[test]
+    fn test_threshold_1_passes_with_any_yes() {
+        // --- Proposal A: 1 YES, 2 NO → must pass (Queued) ---
+        {
+            let env = Env::default();
+            env.mock_all_auths();
+            let cid = env.register(UpgradeManager, ());
+            let client = UpgradeManagerClient::new(&env, &cid);
+            let admin = Address::generate(&env);
+            client.initialize(&admin, &100u32, &100u32, &3u32, &1u32, &0u32);
+
+            let target = Address::generate(&env);
+            let id = client.propose_upgrade(
+                &admin,
+                &target,
+                &zero_hash(&env),
+                &title(&env, "threshold 1 pass"),
+                &desc(&env, "threshold 1 with 1 YES and 2 NO"),
+                &zero_hash(&env),
+            );
+            client.vote(&Address::generate(&env), &id, &true);
+            for _ in 0..2 {
+                client.vote(&Address::generate(&env), &id, &false);
+            }
+            advance_past_voting(&env, &cid, id);
+            assert_eq!(
+                client.finalize(&id),
+                ProposalStatus::Queued,
+                "1 YES + 2 NO with threshold=1 must be Queued"
+            );
+            let proposal = client.get_proposal(&id);
+            assert_eq!(proposal.status, ProposalStatus::Queued);
+            assert_eq!(proposal.yes_votes, 1);
+            assert_eq!(proposal.no_votes, 2);
+        }
+
+        // --- Proposal B: 0 YES, 3 NO → must fail (Defeated) ---
+        {
+            let env = Env::default();
+            env.mock_all_auths();
+            let cid = env.register(UpgradeManager, ());
+            let client = UpgradeManagerClient::new(&env, &cid);
+            let admin = Address::generate(&env);
+            client.initialize(&admin, &100u32, &100u32, &3u32, &1u32, &0u32);
+
+            let target = Address::generate(&env);
+            let id = client.propose_upgrade(
+                &admin,
+                &target,
+                &zero_hash(&env),
+                &title(&env, "threshold 1 zero yes"),
+                &desc(&env, "threshold 1 with 0 YES and 3 NO"),
+                &zero_hash(&env),
+            );
+            for _ in 0..3 {
+                client.vote(&Address::generate(&env), &id, &false);
+            }
+            advance_past_voting(&env, &cid, id);
+            assert_eq!(
+                client.finalize(&id),
+                ProposalStatus::Defeated,
+                "0 YES + 3 NO with threshold=1 must be Defeated"
+            );
+        }
+    }
+
+    /// Finalize on a Cancelled proposal returns VotingClosed.
+    ///
+    /// `finalize_voting` checks `proposal.status != ProposalStatus::Active` and
+    /// returns `Error::VotingClosed` for any other status. `cancel_proposal` sets
+    /// the status to Cancelled. This test verifies the Cancelled path explicitly,
+    /// separate from `test_finalize_already_queued_fails` which covers Queued.
+    #[test]
+    fn test_finalize_on_cancelled_returns_voting_closed() {
+        let (env, admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+        // Cancel the Active proposal.
+        client.cancel(&admin, &id);
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Cancelled);
+
+        // Attempting to finalize a Cancelled proposal must return VotingClosed.
+        assert_eq!(
+            client.try_finalize(&id),
+            Err(Ok(Error::VotingClosed)),
+            "finalize on a Cancelled proposal must return VotingClosed"
+        );
     }
 
     /// Finalize on an already-Queued proposal fails with VotingClosed.
@@ -1221,6 +1606,48 @@ mod tests {
         assert_eq!(client.try_execute(&id), Err(Ok(Error::TimelockNotExpired)));
     }
 
+    /// `assert_timelock_passed` rejects only `sequence < executable_at`, so the
+    /// ledger equal to `executable_at` is the first one where `execute` succeeds.
+    #[test]
+    fn test_execute_at_exactly_executable_at_succeeds() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        // voting_period=100, timelock_delay=100, quorum=3, threshold=51
+        client.initialize(&admin, &100u32, &100u32, &3u32, &51u32, &0u32);
+
+        let target = env.register(MockTarget, ());
+        let new_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::new(&env));
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &new_hash,
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+        for _ in 0..3 {
+            client.vote(&Address::generate(&env), &id, &true);
+        }
+        advance_past_voting(&env, &cid, id);
+        let finalized_at = env.ledger().sequence();
+        assert_eq!(client.finalize(&id), ProposalStatus::Queued);
+
+        let executable_at = client.get_proposal(&id).executable_at;
+        assert_eq!(executable_at, finalized_at + 100);
+
+        // advance to exactly executable_at, not one ledger beyond it
+        env.ledger().with_mut(|l| l.sequence_number = executable_at);
+        assert_eq!(env.ledger().sequence(), executable_at);
+
+        client.execute(&id);
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Executed);
+    }
+
     // -----------------------------------------------------------------------
     // time_until_executable
     // -----------------------------------------------------------------------
@@ -1248,6 +1675,38 @@ mod tests {
 
         advance_past_timelock(&env, &cid, id);
         assert_eq!(client.time_until_executable(&id), 0u32);
+    }
+
+    /// time_until_executable on a Cancelled proposal returns 0.
+    ///
+    /// `ledgers_until_executable` returns 0 for any proposal whose status is not
+    /// Queued. This test covers the Cancelled path: create an Active proposal,
+    /// cancel it, then assert `time_until_executable` returns 0.
+    #[test]
+    fn test_time_until_executable_on_cancelled() {
+        let (env, admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+        // Confirm the proposal is Active before cancelling.
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Active);
+
+        // Admin cancels the proposal.
+        client.cancel(&admin, &id);
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Cancelled);
+
+        // A Cancelled proposal is not Queued, so time_until_executable must return 0.
+        assert_eq!(
+            client.time_until_executable(&id),
+            0u32,
+            "time_until_executable must return 0 for a Cancelled proposal"
+        );
     }
 
     /// time_until_executable on an unknown proposal ID returns ProposalNotFound.
@@ -1457,6 +1916,49 @@ mod tests {
         assert_eq!(client.try_cancel(&admin, &id), Err(Ok(Error::Unauthorized)));
     }
 
+    /// Transferring admin while a proposal is Active means the old admin
+    /// can no longer cancel and the new admin can.
+    ///
+    /// `cancel_proposal` reads the current admin from storage via `load_admin`.
+    /// After `transfer_admin`, that stored value changes, so the old admin's
+    /// address no longer matches and cancel returns Unauthorized.
+    #[test]
+    fn test_admin_transfer_during_active_proposal() {
+        let (env, admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+
+        // Create a proposal while the original admin is in place.
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "in-flight"),
+            &desc(&env, "proposal active during admin transfer"),
+            &zero_hash(&env),
+        );
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Active);
+
+        // Transfer admin to a new address while the proposal is still Active.
+        let new_admin = Address::generate(&env);
+        client.transfer_admin(&admin, &new_admin);
+        assert_eq!(client.get_admin(), new_admin);
+
+        // Old admin can no longer cancel.
+        assert_eq!(
+            client.try_cancel(&admin, &id),
+            Err(Ok(Error::Unauthorized)),
+            "old admin must not be able to cancel after transfer"
+        );
+
+        // New admin can cancel successfully.
+        client.cancel(&new_admin, &id);
+        assert_eq!(
+            client.get_proposal(&id).status,
+            ProposalStatus::Cancelled,
+            "proposal must be Cancelled after new admin cancels"
+        );
+    }
+
     // -----------------------------------------------------------------------
     // TTL — verified with soroban-sdk testutils
     // -----------------------------------------------------------------------
@@ -1569,6 +2071,56 @@ mod tests {
         );
     }
 
+    /// Verify vote emits vote_cast events with accurate (proposal_id, voter, approve) data.
+    #[test]
+    fn test_event_vote_cast_data() {
+        use soroban_sdk::{IntoVal, TryFromVal};
+
+        let (env, admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+
+        let voter_yes = Address::generate(&env);
+        let voter_no = Address::generate(&env);
+        client.vote(&voter_yes, &id, &true);
+        client.vote(&voter_no, &id, &false);
+
+        let want0: soroban_sdk::Val = symbol_short!("vote").into_val(&env);
+        let want1: soroban_sdk::Val = symbol_short!("cast").into_val(&env);
+        let vote_events: std::vec::Vec<(u64, Address, bool)> = env
+            .events()
+            .all()
+            .iter()
+            .filter(|(_, topics, _)| {
+                topics.get(0).is_some_and(|v| v.shallow_eq(&want0))
+                    && topics.get(1).is_some_and(|v| v.shallow_eq(&want1))
+            })
+            .map(|(_, _, data)| {
+                <(u64, Address, bool)>::try_from_val(&env, &data)
+                    .expect("vote_cast event data must decode as (u64, Address, bool)")
+            })
+            .collect();
+
+        assert_eq!(vote_events.len(), 2, "expected exactly 2 vote_cast events");
+
+        let (first_id, first_voter, first_approve) = &vote_events[0];
+        assert_eq!(*first_id, id, "first vote_cast proposal_id mismatch");
+        assert_eq!(*first_voter, voter_yes, "first vote_cast voter mismatch");
+        assert!(*first_approve, "first vote_cast approve must be true");
+
+        let (second_id, second_voter, second_approve) = &vote_events[1];
+        assert_eq!(*second_id, id, "second vote_cast proposal_id mismatch");
+        assert_eq!(*second_voter, voter_no, "second vote_cast voter mismatch");
+        assert!(!*second_approve, "second vote_cast approve must be false");
+    }
+
     /// Verify finalize emits a finalized event.
     #[test]
     fn test_event_finalized() {
@@ -1591,6 +2143,54 @@ mod tests {
             count_events(&env, symbol_short!("proposal"), symbol_short!("finalized")) >= 1,
             "must have finalized event"
         );
+    }
+
+    /// Verify finalize emits a finalized event with (0u64, ProposalStatus::Queued) when passing.
+    #[test]
+    fn test_event_finalized_queued_data() {
+        let (env, admin, cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+        for _ in 0..3 {
+            client.vote(&Address::generate(&env), &id, &true);
+        }
+        advance_past_voting(&env, &cid, id);
+        client.finalize(&id);
+
+        let data = event_data(&env, symbol_short!("proposal"), symbol_short!("finalized"));
+        let (event_id, event_status) = <(u64, ProposalStatus)>::try_from_val(&env, &data).unwrap();
+        assert_eq!((event_id, event_status), (0u64, ProposalStatus::Queued));
+    }
+
+    /// Verify finalize emits a finalized event with (0u64, ProposalStatus::Defeated) when failing.
+    #[test]
+    fn test_event_finalized_defeated_data() {
+        let (env, admin, cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+        for _ in 0..3 {
+            client.vote(&Address::generate(&env), &id, &false);
+        }
+        advance_past_voting(&env, &cid, id);
+        client.finalize(&id);
+
+        let data = event_data(&env, symbol_short!("proposal"), symbol_short!("finalized"));
+        let (event_id, event_status) = <(u64, ProposalStatus)>::try_from_val(&env, &data).unwrap();
+        assert_eq!((event_id, event_status), (0u64, ProposalStatus::Defeated));
     }
 
     #[test]
@@ -1631,6 +2231,54 @@ mod tests {
             count_events(&env, symbol_short!("admin"), symbol_short!("transfer")) >= 1,
             "missing admin_transferred event"
         );
+    }
+
+    #[test]
+    fn test_event_config_updated_data() {
+        let (env, admin, _cid, client) = setup();
+        client.update_config(&admin, &50u32, &1000u32, &1u32, &51u32, &0u32);
+
+        let data = event_data(&env, symbol_short!("config"), symbol_short!("updated"));
+        assert_eq!(Address::try_from_val(&env, &data).unwrap(), admin);
+    }
+
+    #[test]
+    fn test_event_admin_transferred_data() {
+        let (env, old_admin, _cid, client) = setup();
+        let new_admin = Address::generate(&env);
+        client.transfer_admin(&old_admin, &new_admin);
+
+        let data = event_data(&env, symbol_short!("admin"), symbol_short!("transfer"));
+        let (event_old_admin, event_new_admin) =
+            <(Address, Address)>::try_from_val(&env, &data).unwrap();
+        assert_eq!((event_old_admin, event_new_admin), (old_admin, new_admin));
+    }
+
+    /// Verify propose_upgrade emits a proposal_created event with the exact
+    /// (id, proposer, target, new_wasm_hash) payload.
+    #[test]
+    fn test_event_proposal_created_data() {
+        let (env, _admin, _cid, client) = setup();
+        let proposer = Address::generate(&env);
+        let target = Address::generate(&env);
+        let new_wasm_hash = BytesN::from_array(&env, &[0x42u8; 32]);
+
+        let id = client.propose_upgrade(
+            &proposer,
+            &target,
+            &new_wasm_hash,
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+
+        let data = event_data(&env, symbol_short!("proposal"), symbol_short!("created"));
+        let (event_id, event_proposer, event_target, event_wasm_hash) =
+            <(u64, Address, Address, BytesN<32>)>::try_from_val(&env, &data).unwrap();
+        assert_eq!(event_id, id);
+        assert_eq!(event_proposer, proposer);
+        assert_eq!(event_target, target);
+        assert_eq!(event_wasm_hash, new_wasm_hash);
     }
 
     // -----------------------------------------------------------------------
@@ -1873,13 +2521,44 @@ mod tests {
         assert_eq!(manager.get_proposal(&pid).status, ProposalStatus::Executed);
     }
 
+    /// A second call to example-target's __constructor fails.
+    ///
+    /// The Soroban host invokes `__constructor` once at deploy time and prevents
+    /// it from being called again. After `env.register(ExampleTarget, (manager,))`
+    /// the constructor has already run; a subsequent direct invocation via
+    /// `env.invoke_contract` must fail at the host level.
+    #[test]
+    fn test_example_target_second_constructor_fails() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        // Deploy example-target with a manager address (constructor runs here).
+        let manager_id = env.register(UpgradeManager, ());
+        let target_id = env.register(ExampleTarget, (manager_id.clone(),));
+        let target_client = ExampleTargetClient::new(&env, &target_id);
+
+        // Confirm the first deployment succeeded and stored the manager.
+        assert_eq!(target_client.get_manager(), manager_id);
+        assert_eq!(target_client.version(), 1u32);
+
+        // A second call to __constructor must fail: the host only allows it once.
+        // The ExampleTargetClient doesn't expose __constructor post-deployment,
+        // so we invoke it directly via env.try_invoke_contract and assert it fails.
+        let new_manager = Address::generate(&env);
+        let ctor_sym = Symbol::new(&env, "__constructor");
+        let result = env.try_invoke_contract::<soroban_sdk::Val, soroban_sdk::InvokeError>(
+            &target_id,
+            &ctor_sym,
+            soroban_sdk::vec![&env, new_manager.to_val()],
+        );
+        assert!(
+            result.is_err(),
+            "__constructor must fail when called a second time after deployment"
+        );
+    }
+
     /// Deploys the real `example-target` contract with a contract address as
     /// manager, WITHOUT `mock_all_auths()`.
-    ///
-    /// Before the fix, `__constructor` called `manager.require_auth()`, which
-    /// fails for real deployment because the manager is a contract and cannot
-    /// sign. This test proves that a contract address can now be stored as
-    /// manager at deploy time.
     #[test]
     fn test_real_example_target_deployed_with_contract_manager_without_mock_auths() {
         let env = Env::default();
@@ -2131,6 +2810,158 @@ mod tests {
             "proposal must remain Queued after a target upgrade error"
         );
     }
+
+    /// Execute against a target whose upgrade() PANICS inside the call.
+    ///
+    /// Distinct from `test_failed_upgrade_leaves_proposal_queued` (target has
+    /// no upgrade function) and `test_execute_with_error_returning_target`
+    /// (target returns `Err`): here the target contract's `upgrade()` panics.
+    /// The Soroban host aborts the cross-contract call (`InvokeError::Abort`),
+    /// rolling back the entire `execute()` transaction — including the pre-call
+    /// `proposal.status = Executed` write — so the proposal remains `Queued`.
+    #[test]
+    fn test_execute_with_panicking_target() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        // Short voting period and timelock to minimize ledger advances.
+        manager.initialize(&admin, &100u32, &100u32, &1u32, &51u32, &0u32);
+
+        let panicking_target = env.register(PanickingTarget, ());
+        let target_client = PanickingTargetClient::new(&env, &panicking_target);
+
+        // Any 32-byte hash; the target panics before swapping WASM.
+        let new_wasm_hash = zero_hash(&env);
+
+        let id = manager.propose_upgrade(
+            &admin,
+            &panicking_target,
+            &new_wasm_hash,
+            &title(&env, "upgrade a panicking target"),
+            &desc(&env, "target upgrade() panics unconditionally"),
+            &zero_hash(&env),
+        );
+        // Quorum is 1: a single YES vote passes the proposal.
+        manager.vote(&Address::generate(&env), &id, &true);
+
+        const BUMP: u32 = 50_000;
+        let extend_ttls = || {
+            env.as_contract(&manager_id, || {
+                env.storage().instance().extend_ttl(BUMP, BUMP);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+            });
+            env.as_contract(&panicking_target, || {
+                env.storage().instance().extend_ttl(BUMP, BUMP);
+            });
+        };
+
+        // Close voting and queue the proposal.
+        extend_ttls();
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        // Pass the timelock.
+        extend_ttls();
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+
+        // Confirm the target contract is still live before calling execute().
+        assert_eq!(target_client.version(), 1);
+
+        // The target's upgrade() panics → host aborts the cross-contract call.
+        let result = manager.try_execute(&id);
+        assert_eq!(
+            result,
+            Err(Err(InvokeError::Abort)),
+            "execute against a panicking target must fail with a host abort"
+        );
+
+        // Transaction reverted → the premature Executed write was undone and
+        // the proposal remains Queued with its vote counts intact.
+        let proposal = manager.get_proposal(&id);
+        assert_eq!(
+            proposal.status,
+            ProposalStatus::Queued,
+            "proposal must remain Queued after a target upgrade panic"
+        );
+        assert_eq!(proposal.yes_votes, 1);
+        assert_eq!(proposal.no_votes, 0);
+    }
+
+    /// Execute succeeds when the target's upgrade() does meaningful work
+    /// (storage reads and writes) before calling update_current_contract_wasm.
+    ///
+    /// Exercises the full governance flow through execute() against a target
+    /// whose upgrade() simulates a migration by writing and reading back
+    /// several storage entries. Asserts that execute() succeeds and the
+    /// proposal is Executed.
+    #[test]
+    fn test_execute_with_budget_consuming_target() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        manager.initialize(&admin, &100u32, &100u32, &3u32, &51u32, &0u32);
+
+        let v2_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::new(&env));
+
+        let target_id = env.register_at(
+            &Address::generate(&env),
+            BudgetConsumingTarget,
+            (manager_id.clone(),),
+        );
+
+        let pid = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &v2_hash,
+            &title(&env, "budget-consuming upgrade"),
+            &desc(&env, "target upgrade does storage reads and writes"),
+            &zero_hash(&env),
+        );
+        for _ in 0..3 {
+            manager.vote(&Address::generate(&env), &pid, &true);
+        }
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+        assert_eq!(manager.finalize(&pid), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+
+        manager.execute(&pid);
+        assert_eq!(
+            manager.get_proposal(&pid).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed after execute() with a budget-consuming target"
+        );
+    }
+
     /// Real v1→v2 WASM upgrade through the manager using the committed fixture WASMs.
     ///
     /// Registers the real `target_v1.wasm`, asserts `version() == 1`, uploads
@@ -3335,5 +4166,414 @@ mod tests {
                 "LastProposalLedger must be set to ledger 0"
             );
         });
+    }
+
+    /// Table-driven boundary tests for quorum (`total_votes >= snap_quorum`) and
+    /// threshold (`yes_votes * 100 >= total_votes * snap_threshold_pct`) in
+    /// `finalize_voting`.
+    #[test]
+    fn test_quorum_and_threshold_boundary_cases() {
+        // (yes, no, quorum, threshold_pct, expected_pass)
+        let cases: &[(u32, u32, u32, u32, bool)] = &[
+            // Exactly quorum met (4 == 4), exactly threshold met (3*100 == 4*75) -> pass
+            (3, 1, 4, 75, true),
+            // Total votes == quorum (4 == 4), yes/(yes+no) == 50% threshold exactly -> pass
+            (2, 2, 4, 50, true),
+            // Total votes == quorum - 1 (2 == 3 - 1), quorum not met despite 100% yes -> defeat
+            (2, 0, 3, 51, false),
+            // Exact threshold boundary: yes_votes * 100 == total_votes * threshold_pct (100 == 100) -> pass
+            (1, 3, 4, 25, true),
+            // One below threshold boundary: yes_votes * 100 == total_votes * threshold_pct - 1 (200 == 201 - 1) -> defeat
+            (2, 1, 3, 67, false),
+            // Minimum quorum=1, strict 100% threshold, 1 yes / 0 no -> pass
+            (1, 0, 1, 100, true),
+            // Minimum quorum=1, strict 100% threshold, 0 yes / 1 no (0*100 < 1*100) -> defeat
+            (0, 1, 1, 100, false),
+            // Exact 50% tie with quorum=2, threshold=50: 1*100 >= 2*50 (100 >= 100) -> pass
+            (1, 1, 2, 50, true),
+        ];
+
+        for &(yes, no, quorum, threshold_pct, expected_pass) in cases {
+            let env = Env::default();
+            env.mock_all_auths();
+            let cid = env.register(UpgradeManager, ());
+            let client = UpgradeManagerClient::new(&env, &cid);
+            let admin = Address::generate(&env);
+            client.initialize(&admin, &100u32, &17_280u32, &quorum, &threshold_pct, &0u32);
+
+            let target = Address::generate(&env);
+            let id = client.propose_upgrade(
+                &admin,
+                &target,
+                &zero_hash(&env),
+                &title(&env, "boundary"),
+                &desc(&env, "quorum and threshold boundary test"),
+                &zero_hash(&env),
+            );
+
+            for _ in 0..yes {
+                let voter = Address::generate(&env);
+                client.vote(&voter, &id, &true);
+            }
+            for _ in 0..no {
+                let voter = Address::generate(&env);
+                client.vote(&voter, &id, &false);
+            }
+
+            advance_past_voting(&env, &cid, id);
+            let status = client.finalize(&id);
+
+            let expected_status = if expected_pass {
+                ProposalStatus::Queued
+            } else {
+                ProposalStatus::Defeated
+            };
+            assert_eq!(
+                status, expected_status,
+                "case (yes={yes}, no={no}, quorum={quorum}, threshold_pct={threshold_pct}) expected {expected_status:?}, got {status:?}"
+            );
+            assert_eq!(client.get_proposal(&id).status, expected_status);
+        }
+    }
+
+    /// Full governance lifecycle with minimum valid timing config:
+    /// `voting_period = 1`, `timelock_delay = 1`, `quorum = 1`, `approval_threshold_pct = 51`.
+    /// Exercises every boundary (`<=`, `>`, `<`, `>=`) at minimum ledger offsets.
+    #[test]
+    fn test_minimum_voting_period_and_timelock_full_lifecycle() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+
+        // Initialize with minimum valid config: voting_period=1, timelock_delay=1, quorum=1, threshold=51
+        client.initialize(&admin, &1u32, &1u32, &1u32, &51u32, &0u32);
+
+        let target = env.register(MockTarget, ());
+        let new_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::new(&env));
+
+        // Create proposal at ledger 0 -> created_at = 0, voting_ends_at = 1
+        assert_eq!(env.ledger().sequence(), 0);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &new_hash,
+            &title(&env, "min-config"),
+            &desc(&env, "minimum voting_period=1 and timelock_delay=1"),
+            &zero_hash(&env),
+        );
+        let proposal = client.get_proposal(&id);
+        assert_eq!(proposal.created_at, 0);
+        assert_eq!(proposal.voting_ends_at, 1);
+        assert_eq!(proposal.status, ProposalStatus::Active);
+
+        // Vote YES at ledger 0 (before voting_ends_at=1)
+        let voter1 = Address::generate(&env);
+        client.vote(&voter1, &id, &true);
+
+        // Advance ledger by 1 (now at ledger 1 == voting_ends_at); confirm vote still accepted
+        env.ledger().with_mut(|l| l.sequence_number += 1);
+        assert_eq!(env.ledger().sequence(), 1);
+        let voter2 = Address::generate(&env);
+        client.vote(&voter2, &id, &true);
+
+        // Advance ledger by 1 more (now at ledger 2 > voting_ends_at=1); finalize -> Queued, executable_at = 3
+        env.ledger().with_mut(|l| l.sequence_number += 1);
+        assert_eq!(env.ledger().sequence(), 2);
+        let status = client.finalize(&id);
+        assert_eq!(status, ProposalStatus::Queued);
+
+        let queued = client.get_proposal(&id);
+        assert_eq!(queued.status, ProposalStatus::Queued);
+        assert_eq!(queued.executable_at, 3);
+
+        // Confirm execute at ledger 2 fails with TimelockNotExpired
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::TimelockNotExpired)));
+
+        // Advance to ledger 3 (== executable_at); execute -> succeeds
+        env.ledger().with_mut(|l| l.sequence_number += 1);
+        assert_eq!(env.ledger().sequence(), 3);
+        client.execute(&id);
+
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Executed);
+    }
+
+    /// Many unique voters (12 YES, 8 NO) on a single proposal accumulate
+    /// `yes_votes` and `no_votes` accurately and finalize as `Queued` when
+    /// quorum (10) and approval threshold (60%) are satisfied (12/20 = 60%).
+    #[test]
+    fn test_many_voters_accumulate_correctly() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+
+        client.initialize(&admin, &100u32, &17_280u32, &10u32, &60u32, &0u32);
+
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "many-voters"),
+            &desc(&env, "test 20 unique voters on a single proposal"),
+            &zero_hash(&env),
+        );
+
+        for _ in 0..12 {
+            client.vote(&Address::generate(&env), &id, &true);
+        }
+        for _ in 0..8 {
+            client.vote(&Address::generate(&env), &id, &false);
+        }
+
+        let proposal = client.get_proposal(&id);
+        assert_eq!(proposal.yes_votes, 12);
+        assert_eq!(proposal.no_votes, 8);
+
+        advance_past_voting(&env, &cid, id);
+        let status = client.finalize(&id);
+        assert_eq!(status, ProposalStatus::Queued);
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Queued);
+    }
+
+    /// Each voter's `DataKey::Vote(proposal_id, voter)` entry is recorded
+    /// independently: after voter A votes YES, a second vote from A fails
+    /// with `AlreadyVoted`, while distinct voter B can still cast a NO vote.
+    #[test]
+    fn test_each_voter_recorded_independently() {
+        let (env, admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "independent-voters"),
+            &desc(&env, "verify per-voter vote storage keys do not collide"),
+            &zero_hash(&env),
+        );
+
+        let voter_a = Address::generate(&env);
+        let voter_b = Address::generate(&env);
+
+        client.vote(&voter_a, &id, &true);
+        assert_eq!(
+            client.try_vote(&voter_a, &id, &true),
+            Err(Ok(Error::AlreadyVoted))
+        );
+
+        assert!(client.try_vote(&voter_b, &id, &false).is_ok());
+        assert_eq!(
+            client.try_vote(&voter_b, &id, &false),
+            Err(Ok(Error::AlreadyVoted))
+        );
+
+        let proposal = client.get_proposal(&id);
+        assert_eq!(proposal.yes_votes, 1);
+        assert_eq!(proposal.no_votes, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property-based tests for validate_config (issue #203)
+// ---------------------------------------------------------------------------
+//
+// These tests use proptest to generate random (voting_period, timelock_delay,
+// quorum, approval_threshold_pct) tuples and assert that validate_config
+// returns Ok iff all of the following hold:
+//   - voting_period >= 1
+//   - timelock_delay >= 1
+//   - quorum >= 1
+//   - approval_threshold_pct >= 1 && approval_threshold_pct <= 100
+//
+// proptest runs at least 256 cases per test (configured via ProptestConfig).
+// Each test is standalone and does not require a Soroban environment.
+
+#[cfg(test)]
+mod validate_config_proptest {
+    use super::super::governance::validate_config;
+    use super::super::types::{Config, Error};
+    use proptest::prelude::*;
+
+    // Minimum cases per test — issue #203 requires at least 256.
+    const CASES: u32 = 256;
+
+    // ---------------------------------------------------------------------------
+    // Helper
+    // ---------------------------------------------------------------------------
+
+    fn make_config(
+        voting_period: u32,
+        timelock_delay: u32,
+        quorum: u32,
+        approval_threshold_pct: u32,
+    ) -> Config {
+        Config {
+            voting_period,
+            timelock_delay,
+            quorum,
+            approval_threshold_pct,
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Property: validate_config returns Ok iff all fields are valid
+    // ---------------------------------------------------------------------------
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+        /// For any random combination of u32 inputs, validate_config returns
+        /// Ok iff the predicate holds and Err otherwise.
+        #[test]
+        fn test_validate_config_accepts_iff_all_fields_valid(
+            voting_period in 0u32..=u32::MAX,
+            timelock_delay in 0u32..=u32::MAX,
+            quorum in 0u32..=u32::MAX,
+            approval_threshold_pct in 0u32..=u32::MAX,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, approval_threshold_pct);
+            let result = validate_config(&config);
+
+            let should_pass = voting_period >= 1
+                && timelock_delay >= 1
+                && quorum >= 1
+                && (1..=100).contains(&approval_threshold_pct);
+
+            if should_pass {
+                prop_assert!(
+                    result.is_ok(),
+                    "validate_config should accept ({}, {}, {}, {}), got {:?}",
+                    voting_period, timelock_delay, quorum, approval_threshold_pct, result
+                );
+            } else {
+                prop_assert!(
+                    result.is_err(),
+                    "validate_config should reject ({}, {}, {}, {}), got Ok",
+                    voting_period, timelock_delay, quorum, approval_threshold_pct
+                );
+            }
+        }
+
+        /// Valid configs — all fields in-range — always return Ok.
+        #[test]
+        fn test_validate_config_valid_range_always_ok(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert!(
+                validate_config(&config).is_ok(),
+                "valid config ({}, {}, {}, {}) should not be rejected",
+                voting_period, timelock_delay, quorum, approval_threshold_pct
+            );
+        }
+
+        /// voting_period == 0 always returns InvalidVotingPeriod.
+        #[test]
+        fn test_validate_config_zero_voting_period_always_rejected(
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(0, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidVotingPeriod),
+                "voting_period=0 must return InvalidVotingPeriod"
+            );
+        }
+
+        /// timelock_delay == 0 always returns InvalidTimelockDelay.
+        #[test]
+        fn test_validate_config_zero_timelock_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(voting_period, 0, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidTimelockDelay),
+                "timelock_delay=0 must return InvalidTimelockDelay"
+            );
+        }
+
+        /// quorum == 0 always returns InvalidQuorum.
+        #[test]
+        fn test_validate_config_zero_quorum_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            approval_threshold_pct in 1u32..=100u32,
+        ) {
+            let config = make_config(voting_period, timelock_delay, 0, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidQuorum),
+                "quorum=0 must return InvalidQuorum"
+            );
+        }
+
+        /// approval_threshold_pct == 0 always returns InvalidThreshold.
+        #[test]
+        fn test_validate_config_zero_threshold_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, 0);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidThreshold),
+                "approval_threshold_pct=0 must return InvalidThreshold"
+            );
+        }
+
+        /// approval_threshold_pct > 100 always returns InvalidThreshold.
+        #[test]
+        fn test_validate_config_threshold_above_100_always_rejected(
+            voting_period in 1u32..=u32::MAX,
+            timelock_delay in 1u32..=u32::MAX,
+            quorum in 1u32..=u32::MAX,
+            approval_threshold_pct in 101u32..=u32::MAX,
+        ) {
+            let config = make_config(voting_period, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidThreshold),
+                "approval_threshold_pct={} (> 100) must return InvalidThreshold",
+                approval_threshold_pct
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Error-priority: voting_period is checked first
+    // ---------------------------------------------------------------------------
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+        /// When voting_period is 0, the error is InvalidVotingPeriod regardless
+        /// of the other fields.
+        #[test]
+        fn test_validate_config_voting_period_checked_first(
+            timelock_delay in 0u32..=u32::MAX,
+            quorum in 0u32..=u32::MAX,
+            approval_threshold_pct in 0u32..=u32::MAX,
+        ) {
+            let config = make_config(0, timelock_delay, quorum, approval_threshold_pct);
+            prop_assert_eq!(
+                validate_config(&config),
+                Err(Error::InvalidVotingPeriod),
+                "voting_period=0 must always return InvalidVotingPeriod (checked first)"
+            );
+        }
     }
 }

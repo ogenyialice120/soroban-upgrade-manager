@@ -1068,3 +1068,40 @@ already corrected in earlier entries and do not recur.
 Rust source files were changed).
 
 Closes #103
+
+---
+
+## 2025-01-20 — report/clippy-pedantic-217
+
+### Changes
+
+**docs/clippy-pedantic-report.md** (new file)
+- Ran `cargo clippy --workspace --all-targets -- -W clippy::pedantic` and recorded all output in `/tmp/clippy-pedantic.txt`.
+- Categorized the ~174 unique warnings (after deduplication of lib vs lib-test targets) across eight lint IDs.
+- For each lint: described the finding, listed key source locations, and gave a clear "fix" or "suppress" recommendation with rationale.
+
+**Findings summary (core crate `soroban-upgrade-manager`):**
+
+| Lint | Count | Recommendation |
+|------|-------|----------------|
+| `clippy::doc_markdown` | ~20 | Fix — zero-risk doc improvement |
+| `clippy::needless_pass_by_value` | ~38 | Suppress — Soroban `#[contractimpl]` requires by-value at WASM boundary |
+| `clippy::must_use_candidate` | ~6 | Fix on public query functions |
+| `clippy::cast_lossless` | 4 | Fix — replace `as u64` with `u64::from()` in `finalize_voting` |
+| `clippy::items_after_statements` | 0 (9 in test.rs) | Suppress in `test.rs` |
+| `clippy::missing_panics_doc` | 0 (5 in target crates) | Fix in target crates |
+| `clippy::similar_names` | 1 | Suppress on `get_proposals` |
+| `clippy::used_underscore_binding` | 2 | Fix — rename `_cid` → `cid` in test helpers |
+
+**Why:** CI runs default clippy (`-D warnings`), which is clean. Pedantic lints
+find additional opinionated style issues. This report distinguishes fixes
+(genuinely improve clarity) from suppressions (clash with Soroban SDK idioms or
+are intentional style choices), giving maintainers a prioritized action list
+without requiring them to evaluate 183 raw warning lines.
+
+**BREAKING:** None. This entry is report-only; no code was changed.
+
+**Test results:** No code changes. `cargo fmt --all -- --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` are unaffected.
+
+Closes #217

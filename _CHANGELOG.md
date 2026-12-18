@@ -1071,39 +1071,153 @@ Closes #103
 
 ---
 
-## 2025-01-20 — fix/remove-dead-code-215
+## 2026-11-24 — docs/ledger-time-87 (Issue #87)
 
 ### Changes
 
-**contracts/upgrade-manager/src/types.rs**
-- Expanded `ProposalDefeated` doc comment to explicitly state: (1) it is never
-  returned, (2) why (`finalize()` returns `Ok(ProposalStatus::Defeated)`), and
-  (3) why it must be kept (removing it renumbers codes 9–25 → 8–24, breaking
-  clients that check error codes by integer value).
+**docs/ledger-time.md** — new file.
 
-**Why:** Issue #215 requested verifying that `ProposalDefeated` is truly never
-returned, checking all other variants and functions for dead code, and documenting
-findings. All verification results:
+Explains that Stellar ledgers close approximately every 5 seconds but that
+this is not guaranteed (the Stellar protocol targets 5–7 seconds). Provides a
+conversion table: 1 ledger ≈ 5 s, 720 ≈ 1 h, 17 280 ≈ 24 h, 120 960 ≈ 7 d.
+Explains that `voting_ends_at` and `executable_at` are ledger sequence numbers,
+not Unix timestamps, and that all timing in this contract is therefore
+approximate. Notes the TTL constants in `types.rs` as further examples of the
+same approximation. Includes practical guidance on choosing values with a
+safety buffer.
 
-- **`ProposalDefeated` (code 8):** confirmed never returned. All uses are in
-  documentation only (`README.md`, `docs/claims-audit.md`,
-  `docs/error-troubleshooting.md`). The variant is kept as a reserved code to
-  preserve the on-chain ABI — removing it would be a breaking change for any
-  off-chain client that checks the integer error code.
-- **All other 24 `Error` variants:** each has at least one `Err(Error::VariantName)`
-  reference outside `types.rs`, confirmed by grep.
-- **Functions:** all public functions in `lib.rs`, `governance.rs`, and
-  `timelock.rs` are imported and called; no unused functions found.
-- **Imports:** `soroban_sdk` imports in `governance.rs` (`symbol_short`, `vec`,
-  `Address`, `BytesN`, `Env`, `String`) and in `lib.rs` are all used; no
-  unused imports.
-- **Constants:** `INSTANCE_TTL_BUMP`, `PERSISTENT_TTL_BUMP`, and
-  `MAX_PROPOSALS_PAGE_LIMIT` each have multiple references outside `types.rs`.
+### Why
 
-**BREAKING:** None. The variant is kept; no code or ABI changes.
+The README and walkthrough both mention the 5 s/ledger figure without
+explaining what it means in practice or that ledger timing is variable. Users
+setting `voting_period` and `timelock_delay` needed a single page to
+understand what these values mean in wall-clock terms and why the mapping is
+approximate.
+
+### Test results
+
+`bash scripts/check_claims.sh` → OK. No Rust source files were changed.
+
+Closes #87
+
+---
+
+## 2025-01-27 — test/example-target-second-constructor-fails-71 (Issue #71)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Added `test_example_target_second_constructor_fails`.
+
+The test deploys `ExampleTarget` via `env.register(ExampleTarget, (manager_id,))`,
+confirms `get_manager()` and `version()` return expected values, then attempts to
+invoke `__constructor` again via `env.try_invoke_contract` with a new manager
+address and asserts the result is an error. The Soroban host prevents re-invoking
+the constructor after deployment, so the second call fails at the host level.
+
+**Why:** The `example-target` doc comment states "The constructor is called
+**atomically** during deployment and cannot be called again." No test verified
+this invariant. The new test proves the host enforces it in the mock environment.
 
 **Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace
---all-targets -- -D warnings` clean; `cargo test --workspace` → no regressions
-(doc comment change only).
+--all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
 
-Closes #215
+Closes #71
+
+## 2025-07-14 — test/execute-with-budget-consuming-target-65
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `budget_consuming_target_contract` sub-module: a helper contract whose `upgrade()` performs 8 storage writes and 8 storage reads before calling `update_current_contract_wasm`, simulating a migration-heavy upgrade.
+- Added `test_execute_with_budget_consuming_target`: runs the full governance flow (initialize → propose → vote × 3 → advance past voting → finalize → advance past timelock → execute) against the budget-consuming target and asserts the proposal transitions to `Executed`.
+
+**Why:** No test verified that `execute()` succeeds when the target's `upgrade()` performs significant work before calling `update_current_contract_wasm`. This is important for production contracts that do storage migration before swapping WASM.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes.
+
+Closes #65
+
+---
+
+## 2026-11-24 — test/get-proposal-unknown-id-57
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_get_proposal_unknown_id_fails`: initializes the contract via `setup()` with no proposals created, calls `client.try_get_proposal(&999u64)`, and asserts the result matches `Err(Ok(Error::ProposalNotFound))`.
+
+**Why:** `get_proposal` delegates to `load_proposal` in `governance.rs`, which returns `Error::ProposalNotFound` when `DataKey::Proposal(id)` is absent. Previously only `get_proposal(0)` (empty state) and `vote` on ID `999` were tested; this directly verifies `get_proposal` returns `Error::ProposalNotFound` for an arbitrary unknown ID.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 125 passed (115 in `soroban-upgrade-manager`), 0 failed; `wasm32v1-none` release build clean; `scripts/check_claims.sh` passed; fixture `SHA256SUMS` OK.
+
+Closes #57
+
+---
+
+## 2026-11-24 — test/execute-at-exactly-executable-at-51
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_execute_at_exactly_executable_at_succeeds`: initializes with `voting_period=100`, `timelock_delay=100`, quorum 3; proposes an upgrade of a `MockTarget`, casts 3 yes votes, advances past voting, finalizes, reads `executable_at` from `get_proposal` (asserting it is the finalize ledger + 100), sets the ledger sequence to exactly `executable_at` (not one beyond), calls `execute` and asserts the proposal is `Executed`.
+
+**Why:** `assert_timelock_passed` in `timelock.rs` rejects only `sequence < executable_at`, so the ledger equal to `executable_at` is the first one where execution is allowed. The suite tested `executable_at - 1` (fails) and `executable_at + 1` (succeeds), but not the boundary itself. Checked by mutation: changing the condition to `<=` makes the new test fail while `test_execute_one_ledger_before_executable_at_fails` still passes, so that off-by-one was previously undetected. No non-test code changed.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 128 passed (118 in `soroban-upgrade-manager`), 0 failed; `scripts/check_claims.sh` passed. From the workspace root, `cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml` succeeded. From `contracts/upgrade-manager/tests/fixtures/`, `shasum -a 256 -c SHA256SUMS` verified both `target_v1.wasm` and `target_v2.wasm`.
+
+Closes #51
+
+---
+
+## 2026-11-24 — test/event-vote-cast-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_proposal_created_data`: calls `propose_upgrade` with distinct `proposer`, `target`, and non-zero `new_wasm_hash`, locates the `("proposal", "created")` event via `event_data`, decodes its `(u64, Address, Address, BytesN<32>)` payload with `TryFromVal`, and asserts each field matches the values passed to `propose_upgrade`.
+- Fixed a compile error in the existing `event_data` helper (`(*data).clone()` → `data`, since `soroban_sdk::Val` is yielded by value from `env.events().all().iter()`).
+
+**Why:** `test_event_proposal_created` only checked that at least one event with topics `("proposal", "created")` was emitted, without verifying the payload tuple `(id, proposer, target, new_wasm_hash)`. A silent regression in the event data would go undetected.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `test::tests::test_event_proposal_created_data` passes (`120 passed` in `soroban-upgrade-manager`).
+
+---
+
+## 2026-11-25 — test/event-finalized-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_finalized_queued_data`: creates a proposal, casts 3 yes votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Queued)`.
+- Added `test_event_finalized_defeated_data`: creates a proposal, casts 3 no votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Defeated)`.
+
+**Why:** `test_event_finalized` only checked that at least one `("proposal", "finalized")` event was emitted without verifying the `(proposal_id, status)` payload. These tests verify both passing (`Queued`) and failing (`Defeated`) payload data.
+
+**Test results:** `cargo fmt --all -- --check` clean (local `cargo clippy` / `cargo test` blocked by offline DNS to `static.crates.io`; verified via CI).
+
+---
+
+## 2026-11-25 — test/minimum-voting-period-and-timelock
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_minimum_voting_period_and_timelock_full_lifecycle`: initializes with minimum valid timing config (`voting_period=1`, `timelock_delay=1`, `quorum=1`, `approval_threshold_pct=51`, `cooldown=0`), proposes an upgrade of `MockTarget` at ledger 0 (`created_at=0`, `voting_ends_at=1`), votes YES at ledger 0, advances to ledger 1 (`== voting_ends_at`) and confirms another YES vote is still accepted, advances to ledger 2 (`> voting_ends_at`) and finalizes to `Queued` (`executable_at=3`), confirms `execute` at ledger 2 fails with `Error::TimelockNotExpired`, and advances to ledger 3 (`== executable_at`) where `execute` succeeds and transitions the proposal to `Executed`.
+
+**Why:** The minimum legal values for `voting_period` and `timelock_delay` are both 1 ledger, and no test previously exercised the full propose → vote → finalize → execute lifecycle at these minimum boundaries. Off-by-one regressions in `<=`, `>`, `<`, or `>=` checks can manifest specifically at minimum values. No non-test code was changed.
+
+**Test results:** `cargo fmt --all -- --check` clean.
+
+## 2026-12-17 — feature/dependabot-config (PR closes #157)
+
+### Changes
+
+**.github/dependabot.yml** — New file. Dependabot configuration with two entries: `cargo` at directory `/` (the workspace root, which covers all six workspace members via the shared `Cargo.toml`) checking weekly on Mondays at 06:00 UTC, with a `soroban` group that batches all `soroban-*` crate updates into a single PR; `github-actions` at directory `/` also checking weekly on Mondays to keep workflow action versions current. `open-pull-requests-limit: 10` for each ecosystem.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** The repo had no dependabot configuration. Without it, `soroban-sdk = "22.0.11"` and other dependencies accumulate unnoticed updates. Setting `directory: /` for the cargo ecosystem covers all workspace members in one entry because Cargo resolves the entire workspace from the root `Cargo.toml`. Grouping `soroban-*` updates reduces PR noise when the SDK bumps multiple companion crates at once.
+
+**BREAKING:** None.
+
+**Test results:** N/A — configuration file only; no code changes. Config syntax follows the official Dependabot schema (version 2).

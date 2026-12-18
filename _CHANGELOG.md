@@ -1068,3 +1068,29 @@ already corrected in earlier entries and do not recur.
 Rust source files were changed).
 
 Closes #103
+
+---
+
+## 2025-01-20 — feat/named-constants-213
+
+### Changes
+
+**contracts/upgrade-manager/src/types.rs**
+- Added `MAX_DESCRIPTION_LEN: u32 = 256` — maximum byte length for a proposal description.
+- Added `MAX_TITLE_LEN: u32 = 128` — maximum byte length for a proposal title.
+- Added `MAX_THRESHOLD_PCT: u32 = 100` — maximum valid `approval_threshold_pct` value.
+- Added `MIN_THRESHOLD_PCT: u32 = 1` — minimum valid `approval_threshold_pct` value.
+- All four constants follow the existing `INSTANCE_TTL_BUMP` / `PERSISTENT_TTL_BUMP` pattern: exported from `types.rs`, placed in the TTL constants section, and documented with a doc comment.
+
+**contracts/upgrade-manager/src/governance.rs**
+- `create_proposal`: replaced `title.len() > 128` with `title.len() > MAX_TITLE_LEN` and `description.len() > 256` with `description.len() > MAX_DESCRIPTION_LEN`.
+- `validate_config`: replaced `config.approval_threshold_pct == 0 || config.approval_threshold_pct > 100` with `config.approval_threshold_pct < MIN_THRESHOLD_PCT || config.approval_threshold_pct > MAX_THRESHOLD_PCT`.
+- Updated import to include the four new constants.
+
+**Why:** The literal values `256`, `128`, and `100` appeared in validation logic without names, requiring readers to cross-reference the error variants and doc comments to understand their meaning. Named constants make the intent explicit at each use site, eliminate duplication, and ensure any future limit change is made in one place.
+
+**BREAKING:** None. No behavior changes — only constant extraction.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 116 passed, 0 failed.
+
+Closes #213

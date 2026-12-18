@@ -978,3 +978,19 @@ The test calls `setup()` to initialize the contract (voting_period=100, timelock
 **Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 96 passed, 0 failed.
 
 Closes #66
+
+## 2026-12-18 — docs/contract-invariants-194 (Issue #194)
+
+### Changes
+
+**docs/invariants.md** — New file. Documents fifteen contract invariants (INV-1 … INV-15): one vote per address per proposal, admin cannot execute without a passing vote, sequential non-repeating proposal IDs, cancel only on Active/Queued proposals, immutable per-proposal config snapshots, `executable_at == 0` until finalize, finalize only on Active proposals after voting ends, votes only inside the voting window, TTL bumps on every write and read, timelock measured from finalize using the snapshot delay, execute-once semantics, revert-on-failed-upgrade, delegation restrictions, per-address proposal rate limiting, and admin auth requirements. Each invariant states the precise rule, names the enforcing source location (`governance.rs`, `timelock.rs`, `lib.rs`), describes the violation scenario it prevents, and lists the test(s) that pin it.
+
+**contracts/upgrade-manager/src/test.rs** — Added nine dedicated invariant tests named after the document sections: `test_invariant_one_vote_per_address`, `test_invariant_admin_cannot_execute_without_vote`, `test_invariant_proposal_ids_sequential_nonrepeating`, `test_invariant_cancel_only_active_or_queued`, `test_invariant_config_snapshot_immutable`, `test_invariant_executable_at_zero_until_finalize`, `test_invariant_finalize_only_active_after_voting`, `test_invariant_vote_only_during_voting_window`, and `test_invariant_ttl_extended_on_every_read_and_write`. Each test asserts the positive behavior plus the rejection path and the unchanged state after rejection (tallies, statuses, IDs, snapshot fields, `executable_at`, TTLs), so each fails if its invariant is violated. `docs/invariants.md` cross-references these tests alongside the pre-existing tests that already covered parts of each invariant.
+
+**Why:** The contract enforced these rules implicitly through scattered checks in `governance.rs` and `timelock.rs`; nothing tied the rules to tests that would fail on regression. Two behaviors had no dedicated coverage at all: a rejected proposal consuming an ID (INV-3) and the exact `0 → finalize_ledger + snapshot_delay` lifecycle of `executable_at` (INV-6/INV-10). The new tests also assert unchanged state after every rejected call, which the older error-only tests did not.
+
+**BREAKING:** None. Test- and documentation-only change; no contract source files were modified.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 115 passed, 0 failed (was 106); `bash scripts/check_claims.sh` → "OK: All claims audit checks passed."
+
+Closes #194

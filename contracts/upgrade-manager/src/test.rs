@@ -3336,4 +3336,649 @@ mod tests {
             );
         });
     }
+
+    // -----------------------------------------------------------------------
+    // Invariants — dedicated tests mirroring docs/invariants.md
+    // -----------------------------------------------------------------------
+
+    /// INV-1 (docs/invariants.md): one vote per address per proposal.
+    ///
+    /// A second vote by the same address on the same proposal is rejected with
+    /// `AlreadyVoted` and leaves both tallies unchanged; the same voter may
+    /// still vote on a different proposal because the vote marker is keyed by
+    /// (proposal_id, voter).
+    #[test]
+    fn test_invariant_one_vote_per_address() {
+        let (env, admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+        let id0 = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv1-first"),
+            &desc(&env, "inv1-first"),
+            &zero_hash(&env),
+        );
+        let id1 = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv1-second"),
+            &desc(&env, "inv1-second"),
+            &zero_hash(&env),
+        );
+        let voter = Address::generate(&env);
+
+        client.vote(&voter, &id0, &true);
+        assert_eq!(
+            client.try_vote(&voter, &id0, &false),
+            Err(Ok(Error::AlreadyVoted))
+        );
+
+        let proposal = client.get_proposal(&id0);
+        assert_eq!(proposal.yes_votes, 1);
+        assert_eq!(proposal.no_votes, 0);
+
+        // The one-vote rule is per (proposal, voter), not global per voter.
+        client.vote(&voter, &id1, &true);
+        let other = client.get_proposal(&id1);
+        assert_eq!(other.yes_votes, 1);
+    }
+
+    /// INV-2 (docs/invariants.md): the admin cannot execute without a
+    /// passing vote.
+    ///
+    /// `execute` has no caller argument and requires the Queued status, so no
+    /// address — including the admin — can execute an Active or Defeated
+    /// proposal, even after the timelock delay has fully elapsed.
+    #[test]
+    fn test_invariant_admin_cannot_execute_without_vote() {
+        let (env, admin, cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv2"),
+            &desc(&env, "inv2"),
+            &zero_hash(&env),
+        );
+        // One YES vote: below the snapshot quorum of 3.
+        client.vote(&Address::generate(&env), &id, &true);
+
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::NotQueued)));
+
+        // Still Active after the full voting period + timelock delay.
+        advance_past_timelock(&env, &cid, id);
+        assert_eq!(client.get_proposal(&id).status, ProposalStatus::Active);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::NotQueued)));
+
+        // Finalize with an unmet quorum → Defeated, still not executable.
+        assert_eq!(client.finalize(&id), ProposalStatus::Defeated);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::NotQueued)));
+    }
+
+    /// INV-3 (docs/invariants.md): proposal IDs are sequential from 0, unique,
+    /// and never reused — rejected proposals do not consume an ID.
+    #[test]
+    fn test_invariant_proposal_ids_sequential_nonrepeating() {
+        let (env, _admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+        let proposer0 = Address::generate(&env);
+        let proposer1 = Address::generate(&env);
+        let proposer2 = Address::generate(&env);
+
+        let id0 = client.propose_upgrade(
+            &proposer0,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv3-a"),
+            &desc(&env, "inv3-a"),
+            &zero_hash(&env),
+        );
+        let id1 = client.propose_upgrade(
+            &proposer1,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv3-b"),
+            &desc(&env, "inv3-b"),
+            &zero_hash(&env),
+        );
+        let id2 = client.propose_upgrade(
+            &proposer2,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv3-c"),
+            &desc(&env, "inv3-c"),
+            &zero_hash(&env),
+        );
+        assert_eq!((id0, id1, id2), (0u64, 1u64, 2u64));
+
+        // A rejected proposal must not consume an ID.
+        assert_eq!(
+            client.try_propose_upgrade(
+                &proposer0,
+                &target,
+                &zero_hash(&env),
+                &title(&env, ""),
+                &desc(&env, "inv3-rejected"),
+                &zero_hash(&env),
+            ),
+            Err(Ok(Error::EmptyTitle))
+        );
+        let id3 = client.propose_upgrade(
+            &proposer0,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv3-d"),
+            &desc(&env, "inv3-d"),
+            &zero_hash(&env),
+        );
+        assert_eq!(id3, 3u64);
+
+        // Listing returns every proposal once, in ascending creation order.
+        let proposals = client.get_proposals(&0u64, &50u32);
+        assert_eq!(proposals.len(), 4);
+        for (index, proposal) in proposals.iter().enumerate() {
+            assert_eq!(proposal.id, index as u64);
+        }
+        // No ID is reused: each stored entry reports its own ID.
+        for id in 0..4u64 {
+            assert_eq!(client.get_proposal(&id).id, id);
+        }
+    }
+
+    /// INV-4 (docs/invariants.md): cancel succeeds only on Active or Queued
+    /// proposals and only for the admin; every terminal state is immutable.
+    #[test]
+    fn test_invariant_cancel_only_active_or_queued() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &100u32, &100u32, &1u32, &51u32, &0u32);
+        let plain_target = Address::generate(&env);
+
+        let cancelled_id = client.propose_upgrade(
+            &admin,
+            &plain_target,
+            &zero_hash(&env),
+            &title(&env, "inv4-cancelled"),
+            &desc(&env, "inv4-cancelled"),
+            &zero_hash(&env),
+        );
+        let queued_id = client.propose_upgrade(
+            &admin,
+            &plain_target,
+            &zero_hash(&env),
+            &title(&env, "inv4-queued"),
+            &desc(&env, "inv4-queued"),
+            &zero_hash(&env),
+        );
+        let defeated_id = client.propose_upgrade(
+            &admin,
+            &plain_target,
+            &zero_hash(&env),
+            &title(&env, "inv4-defeated"),
+            &desc(&env, "inv4-defeated"),
+            &zero_hash(&env),
+        );
+        client.vote(&Address::generate(&env), &queued_id, &true);
+
+        const BUMP: u32 = 60_000;
+        let bump_proposals = |ids: &[u64]| {
+            env.as_contract(&cid, || {
+                env.storage().instance().extend_ttl(BUMP, BUMP);
+                for id in ids {
+                    env.storage()
+                        .persistent()
+                        .extend_ttl(&DataKey::Proposal(*id), BUMP, BUMP);
+                }
+            });
+        };
+
+        // Active → Cancelled is allowed, then the state is terminal.
+        client.cancel(&admin, &cancelled_id);
+        assert_eq!(
+            client.get_proposal(&cancelled_id).status,
+            ProposalStatus::Cancelled
+        );
+        assert_eq!(
+            client.try_cancel(&admin, &cancelled_id),
+            Err(Ok(Error::ProposalFinalized))
+        );
+
+        bump_proposals(&[cancelled_id, queued_id, defeated_id]);
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+
+        // Queued → Cancelled is allowed.
+        assert_eq!(client.finalize(&queued_id), ProposalStatus::Queued);
+        client.cancel(&admin, &queued_id);
+        assert_eq!(
+            client.get_proposal(&queued_id).status,
+            ProposalStatus::Cancelled
+        );
+
+        // Defeated proposals cannot be cancelled.
+        assert_eq!(client.finalize(&defeated_id), ProposalStatus::Defeated);
+        assert_eq!(
+            client.try_cancel(&admin, &defeated_id),
+            Err(Ok(Error::ProposalFinalized))
+        );
+        assert_eq!(
+            client.get_proposal(&defeated_id).status,
+            ProposalStatus::Defeated
+        );
+
+        // Executed proposals cannot be cancelled either.
+        let v2_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::new(&env));
+        let fixture_target =
+            env.register_at(&Address::generate(&env), FixtureTarget, (cid.clone(),));
+        let executed_id = client.propose_upgrade(
+            &admin,
+            &fixture_target,
+            &v2_hash,
+            &title(&env, "inv4-executed"),
+            &desc(&env, "inv4-executed"),
+            &zero_hash(&env),
+        );
+        client.vote(&Address::generate(&env), &executed_id, &true);
+
+        bump_proposals(&[executed_id]);
+        env.as_contract(&fixture_target, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+        assert_eq!(client.finalize(&executed_id), ProposalStatus::Queued);
+
+        bump_proposals(&[executed_id]);
+        env.as_contract(&fixture_target, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+
+        client.execute(&executed_id);
+        assert_eq!(
+            client.get_proposal(&executed_id).status,
+            ProposalStatus::Executed
+        );
+        assert_eq!(
+            client.try_cancel(&admin, &executed_id),
+            Err(Ok(Error::ProposalFinalized))
+        );
+    }
+
+    /// INV-5 (docs/invariants.md): the config snapshot copied into a proposal
+    /// is immutable, and the proposal outcome is decided by the snapshot.
+    #[test]
+    fn test_invariant_config_snapshot_immutable() {
+        let (env, admin, cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv5"),
+            &desc(&env, "inv5"),
+            &zero_hash(&env),
+        );
+
+        let proposal = client.get_proposal(&id);
+        assert_eq!(
+            (
+                proposal.snap_voting_period,
+                proposal.snap_timelock_delay,
+                proposal.snap_quorum,
+                proposal.snap_threshold_pct
+            ),
+            (100u32, 17_280u32, 3u32, 51u32)
+        );
+
+        // Change every parameter afterwards.
+        client.update_config(&admin, &50u32, &1_000u32, &1u32, &100u32, &0u32);
+        let config = client.get_config();
+        assert_eq!(config.voting_period, 50);
+        assert_eq!(config.timelock_delay, 1_000);
+        assert_eq!(config.quorum, 1);
+        assert_eq!(config.approval_threshold_pct, 100);
+
+        // The in-flight proposal still carries its creation-time snapshot.
+        let snapshot = client.get_proposal(&id);
+        assert_eq!(
+            (
+                snapshot.snap_voting_period,
+                snapshot.snap_timelock_delay,
+                snapshot.snap_quorum,
+                snapshot.snap_threshold_pct
+            ),
+            (100u32, 17_280u32, 3u32, 51u32)
+        );
+
+        // Outcome rules come from the snapshot: 2 YES votes satisfy the new
+        // quorum of 1 but not the snapshot quorum of 3, so the vote fails.
+        client.vote(&Address::generate(&env), &id, &true);
+        client.vote(&Address::generate(&env), &id, &true);
+        advance_past_voting(&env, &cid, id);
+        assert_eq!(client.finalize(&id), ProposalStatus::Defeated);
+    }
+
+    /// INV-6 and INV-10 (docs/invariants.md): `executable_at` stays 0 until
+    /// finalize queues the proposal, then equals finalize_ledger plus the
+    /// snapshot timelock delay (never a config value changed later).
+    #[test]
+    fn test_invariant_executable_at_zero_until_finalize() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &100u32, &100u32, &1u32, &51u32, &0u32);
+        let target = Address::generate(&env);
+
+        let passing_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv6-pass"),
+            &desc(&env, "inv6-pass"),
+            &zero_hash(&env),
+        );
+        let failing_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv6-fail"),
+            &desc(&env, "inv6-fail"),
+            &zero_hash(&env),
+        );
+        client.vote(&Address::generate(&env), &passing_id, &true);
+
+        for id in [passing_id, failing_id] {
+            assert_eq!(client.get_proposal(&id).executable_at, 0);
+            assert_eq!(client.time_until_executable(&id), 0u32);
+        }
+
+        // A later config change must not move the queued execution ledger.
+        client.update_config(&admin, &100u32, &999u32, &1u32, &51u32, &0u32);
+
+        const BUMP: u32 = 60_000;
+        env.as_contract(&cid, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            for id in [passing_id, failing_id] {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+            }
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+
+        assert_eq!(client.get_proposal(&passing_id).executable_at, 0);
+        let finalize_ledger = env.ledger().sequence();
+        assert_eq!(client.finalize(&passing_id), ProposalStatus::Queued);
+        assert_eq!(
+            client.get_proposal(&passing_id).executable_at,
+            finalize_ledger + 100
+        );
+        assert_eq!(client.time_until_executable(&passing_id), 100u32);
+
+        // Defeated proposals never receive an execution ledger.
+        assert_eq!(client.finalize(&failing_id), ProposalStatus::Defeated);
+        assert_eq!(client.get_proposal(&failing_id).executable_at, 0);
+    }
+
+    /// INV-7 (docs/invariants.md): finalize only on Active proposals and only
+    /// after the voting period has ended.
+    #[test]
+    fn test_invariant_finalize_only_active_after_voting() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &100u32, &100u32, &1u32, &51u32, &0u32);
+        let target = Address::generate(&env);
+
+        let cancelled_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv7-cancelled"),
+            &desc(&env, "inv7-cancelled"),
+            &zero_hash(&env),
+        );
+        let queued_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv7-queued"),
+            &desc(&env, "inv7-queued"),
+            &zero_hash(&env),
+        );
+        let defeated_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv7-defeated"),
+            &desc(&env, "inv7-defeated"),
+            &zero_hash(&env),
+        );
+
+        // Before the window closes: rejected.
+        assert_eq!(
+            client.try_finalize(&queued_id),
+            Err(Ok(Error::VotingStillActive))
+        );
+
+        // Queued proposals are not Active.
+        client.cancel(&admin, &cancelled_id);
+        assert_eq!(
+            client.try_finalize(&cancelled_id),
+            Err(Ok(Error::VotingClosed))
+        );
+
+        // Record the passing vote while the window is still open.
+        client.vote(&Address::generate(&env), &queued_id, &true);
+
+        const BUMP: u32 = 60_000;
+        env.as_contract(&cid, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            for id in [cancelled_id, queued_id, defeated_id] {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+            }
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 101);
+
+        // After the window closes: Active proposals finalize exactly once.
+        assert_eq!(client.finalize(&queued_id), ProposalStatus::Queued);
+        assert_eq!(
+            client.try_finalize(&queued_id),
+            Err(Ok(Error::VotingClosed))
+        );
+
+        assert_eq!(client.finalize(&defeated_id), ProposalStatus::Defeated);
+        assert_eq!(
+            client.try_finalize(&defeated_id),
+            Err(Ok(Error::VotingClosed))
+        );
+        assert_eq!(
+            client.try_finalize(&cancelled_id),
+            Err(Ok(Error::VotingClosed))
+        );
+    }
+
+    /// INV-8 (docs/invariants.md): votes are accepted only on Active
+    /// proposals inside the voting window; the last accepted ledger is
+    /// voting_ends_at and rejected votes change no tally.
+    #[test]
+    fn test_invariant_vote_only_during_voting_window() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &100u32, &100u32, &1u32, &51u32, &0u32);
+        let target = Address::generate(&env);
+
+        let boundary_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv8-boundary"),
+            &desc(&env, "inv8-boundary"),
+            &zero_hash(&env),
+        );
+        let late_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv8-late"),
+            &desc(&env, "inv8-late"),
+            &zero_hash(&env),
+        );
+        let queued_id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv8-queued"),
+            &desc(&env, "inv8-queued"),
+            &zero_hash(&env),
+        );
+
+        const BUMP: u32 = 60_000;
+        env.as_contract(&cid, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            for id in [boundary_id, late_id, queued_id] {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+            }
+        });
+        // Exactly voting_ends_at: the vote is still accepted.
+        env.ledger().with_mut(|l| l.sequence_number += 100);
+        client.vote(&Address::generate(&env), &boundary_id, &true);
+        client.vote(&Address::generate(&env), &queued_id, &true);
+        let boundary = client.get_proposal(&boundary_id);
+        assert_eq!(boundary.yes_votes, 1);
+        assert_eq!(boundary.no_votes, 0);
+
+        // One ledger later: rejected with no tally change.
+        env.ledger().with_mut(|l| l.sequence_number += 1);
+        assert_eq!(
+            client.try_vote(&Address::generate(&env), &late_id, &true),
+            Err(Ok(Error::VotingPeriodEnded))
+        );
+        let late = client.get_proposal(&late_id);
+        assert_eq!(late.yes_votes, 0);
+        assert_eq!(late.no_votes, 0);
+
+        // Non-Active proposals reject votes with VotingClosed.
+        assert_eq!(client.finalize(&queued_id), ProposalStatus::Queued);
+        assert_eq!(
+            client.try_vote(&Address::generate(&env), &queued_id, &true),
+            Err(Ok(Error::VotingClosed))
+        );
+    }
+
+    /// INV-9 (docs/invariants.md): TTLs are extended on every write and read.
+    ///
+    /// Proposal, vote, delegation, delegation-count, and rate-limit entries
+    /// all keep a persistent TTL of at least PERSISTENT_TTL_BUMP after writes,
+    /// and read-only queries (get_proposal, get_config, get_admin) leave the
+    /// TTLs at or above the bumps.
+    #[test]
+    fn test_invariant_ttl_extended_on_every_read_and_write() {
+        use soroban_sdk::testutils::storage::{
+            Instance as InstanceTtl, Persistent as PersistentTtl,
+        };
+
+        let (env, admin, cid, client) = setup();
+        let target = Address::generate(&env);
+        let voter = Address::generate(&env);
+        let delegate = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "inv9"),
+            &desc(&env, "inv9"),
+            &zero_hash(&env),
+        );
+        client.vote(&voter, &id, &true);
+        client.delegate(&voter, &delegate);
+
+        env.as_contract(&cid, || {
+            let proposal_ttl = env.storage().persistent().get_ttl(&DataKey::Proposal(id));
+            assert!(
+                proposal_ttl >= PERSISTENT_TTL_BUMP,
+                "Proposal TTL {proposal_ttl} must be >= {PERSISTENT_TTL_BUMP}"
+            );
+            let vote_ttl = env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::Vote(id, voter.clone()));
+            assert!(
+                vote_ttl >= PERSISTENT_TTL_BUMP,
+                "Vote TTL {vote_ttl} must be >= {PERSISTENT_TTL_BUMP}"
+            );
+            let delegation_ttl = env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::Delegation(voter.clone()));
+            assert!(
+                delegation_ttl >= PERSISTENT_TTL_BUMP,
+                "Delegation TTL {delegation_ttl} must be >= {PERSISTENT_TTL_BUMP}"
+            );
+            let delegation_count_ttl = env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::DelegationCount(delegate.clone()));
+            assert!(
+                delegation_count_ttl >= PERSISTENT_TTL_BUMP,
+                "DelegationCount TTL {delegation_count_ttl} must be >= {PERSISTENT_TTL_BUMP}"
+            );
+            let rate_limit_ttl = env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::LastProposalLedger(admin.clone()));
+            assert!(
+                rate_limit_ttl >= PERSISTENT_TTL_BUMP,
+                "LastProposalLedger TTL {rate_limit_ttl} must be >= {PERSISTENT_TTL_BUMP}"
+            );
+            let instance_ttl = env.storage().instance().get_ttl();
+            assert!(
+                instance_ttl >= INSTANCE_TTL_BUMP,
+                "Instance TTL {instance_ttl} must be >= {INSTANCE_TTL_BUMP}"
+            );
+        });
+
+        // Read-only queries keep the entries alive as well.
+        client.get_proposal(&id);
+        client.get_config();
+        client.get_admin();
+        env.as_contract(&cid, || {
+            let proposal_ttl = env.storage().persistent().get_ttl(&DataKey::Proposal(id));
+            assert!(
+                proposal_ttl >= PERSISTENT_TTL_BUMP,
+                "Proposal TTL after read {proposal_ttl} must be >= {PERSISTENT_TTL_BUMP}"
+            );
+            let vote_ttl = env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::Vote(id, voter.clone()));
+            assert!(
+                vote_ttl >= PERSISTENT_TTL_BUMP,
+                "Vote TTL after read {vote_ttl} must be >= {PERSISTENT_TTL_BUMP}"
+            );
+            let instance_ttl = env.storage().instance().get_ttl();
+            assert!(
+                instance_ttl >= INSTANCE_TTL_BUMP,
+                "Instance TTL after read {instance_ttl} must be >= {INSTANCE_TTL_BUMP}"
+            );
+        });
+    }
 }

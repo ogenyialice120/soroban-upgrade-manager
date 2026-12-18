@@ -173,8 +173,15 @@ pub enum Error {
     NotQueued = 6,
     /// The timelock period has not yet elapsed.
     TimelockNotExpired = 7,
-    /// Proposal did not reach the required quorum or approval threshold.
-    /// Note: finalize() returns ProposalStatus::Defeated rather than this error.
+    /// Reserved error code — never returned by any contract function.
+    ///
+    /// When a proposal fails finalization (quorum not met or threshold not
+    /// reached), `finalize()` returns `Ok(ProposalStatus::Defeated)` as a
+    /// success value rather than this error.
+    ///
+    /// This variant is kept to hold error code 8 in the on-chain ABI.
+    /// Removing it would renumber all subsequent codes (9–25 → 8–24),
+    /// breaking any off-chain client that checks error codes by integer value.
     ProposalDefeated = 8,
     /// Provided description exceeds the 256-byte limit.
     DescriptionTooLong = 9,

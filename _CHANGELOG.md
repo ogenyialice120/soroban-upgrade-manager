@@ -979,18 +979,245 @@ The test calls `setup()` to initialize the contract (voting_period=100, timelock
 
 Closes #66
 
-## 2026-12-18 — docs/contract-invariants-194 (Issue #194)
+---
+
+## 2026-11-22 — design/veto-window-112 (Issue #112)
 
 ### Changes
 
-**docs/invariants.md** — New file. Documents fifteen contract invariants (INV-1 … INV-15): one vote per address per proposal, admin cannot execute without a passing vote, sequential non-repeating proposal IDs, cancel only on Active/Queued proposals, immutable per-proposal config snapshots, `executable_at == 0` until finalize, finalize only on Active proposals after voting ends, votes only inside the voting window, TTL bumps on every write and read, timelock measured from finalize using the snapshot delay, execute-once semantics, revert-on-failed-upgrade, delegation restrictions, per-address proposal rate limiting, and admin auth requirements. Each invariant states the precise rule, names the enforcing source location (`governance.rs`, `timelock.rs`, `lib.rs`), describes the violation scenario it prevents, and lists the test(s) that pin it.
+**DESIGN-veto-window.md** — New design document for the optional veto window feature.
 
-**contracts/upgrade-manager/src/test.rs** — Added nine dedicated invariant tests named after the document sections: `test_invariant_one_vote_per_address`, `test_invariant_admin_cannot_execute_without_vote`, `test_invariant_proposal_ids_sequential_nonrepeating`, `test_invariant_cancel_only_active_or_queued`, `test_invariant_config_snapshot_immutable`, `test_invariant_executable_at_zero_until_finalize`, `test_invariant_finalize_only_active_after_voting`, `test_invariant_vote_only_during_voting_window`, and `test_invariant_ttl_extended_on_every_read_and_write`. Each test asserts the positive behavior plus the rejection path and the unchanged state after rejection (tallies, statuses, IDs, snapshot fields, `executable_at`, TTLs), so each fails if its invariant is violated. `docs/invariants.md` cross-references these tests alongside the pre-existing tests that already covered parts of each invariant.
+### Changes detail
 
-**Why:** The contract enforced these rules implicitly through scattered checks in `governance.rs` and `timelock.rs`; nothing tied the rules to tests that would fail on regression. Two behaviors had no dedicated coverage at all: a rejected proposal consuming an ID (INV-3) and the exact `0 → finalize_ledger + snapshot_delay` lifecycle of `executable_at` (INV-6/INV-10). The new tests also assert unchanged state after every rejected call, which the older error-only tests did not.
+Documents the full design for making the admin's power to cancel a `Queued` proposal time-bounded when deployers opt in:
 
-**BREAKING:** None. Test- and documentation-only change; no contract source files were modified.
+- **New `Config` field:** `veto_enabled: bool`. Defaults to `false` (no behaviour change for existing deployments).
+- **New error:** `VetoWindowClosed = 26` — returned when the admin calls `cancel` on a `Queued` proposal after `executable_at` while `veto_enabled = true`.
+- **Change to `cancel_proposal`:** A single guard: if the proposal is `Queued`, `veto_enabled` is `true`, and `current_ledger >= executable_at`, return `VetoWindowClosed`. Active proposals remain cancellable at any time.
+- **No new status variant:** `Cancelled` is reused. Adding a `Vetoed` variant would be a breaking `#[contracttype]` schema change and require updates at every `match` site.
+- **No new `DataKey`:** `veto_enabled` is part of `Config` stored under `DataKey::Config`.
+- **Snapshot behaviour:** `veto_enabled` is not snapshotted into proposals — it is an admin permission flag, not a voting outcome, and live-config reads are appropriate.
+- **Boundary:** At exactly `executable_at`, the veto window is closed and `execute` becomes available simultaneously (no gap or overlap).
+- **Tests listed:** 8 tests covering enabled/disabled states, boundary conditions, Active-proposal interaction, execute after window closes, `update_config` toggling, and that `ProposalFinalized` takes precedence over `VetoWindowClosed`.
 
-**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 115 passed, 0 failed (was 106); `bash scripts/check_claims.sh` → "OK: All claims audit checks passed."
+**Why:** The existing admin cancel power has no time bound on `Queued` proposals. A deployer who wants a stronger governance guarantee — that a proposal approved by quorum vote will execute unless the admin intervenes *during* the timelock — has no mechanism to enforce this. The `veto_enabled` flag makes the veto window explicit and optional, reducing admin power for those who want it, while preserving current behaviour for deployments that do not set the flag.
 
-Closes #194
+**BREAKING:** None. Design document only; no contract code is written until a maintainer approves.
+
+**Test results:** N/A — design document only. No contract source or test changes. `bash scripts/check_claims.sh` → OK.
+
+Closes #112
+
+---
+
+## 2026-11-23 — docs/clarify-wording-103 (Issue #103)
+
+### Changes
+
+A review of every documentation file (README.md, docs/walkthrough.md,
+docs/claims-audit.md, CONTRIBUTING.md, SECURITY.md) and every doc comment in
+`contracts/upgrade-manager/src/*.rs` and `contracts/example-target/src/lib.rs`
+turned up no remaining "token holders", no non-existent default, and no use of
+"timelock" to mean the voting period — those were already corrected and are
+recorded in the "REWORDED/REMOVED Claims" table in docs/claims-audit.md. The
+remaining imprecisions were CLI examples whose required parameters did not
+match the actual contract signatures, so they would fail when copied verbatim.
+
+**docs/walkthrough.md** — three fixes:
+
+1. **Step 4 `initialize` command** — added the missing `--proposal_min_interval 0`
+   argument. `initialize` requires all six governance parameters
+   (`voting_period`, `timelock_delay`, `quorum`, `approval_threshold_pct`,
+   `proposal_min_interval`); the command previously listed only five. Added a
+   matching `proposal_min_interval` row to the configuration table.
+2. **Step 4 configuration table note** — changed "All parameters must be >= 1
+   (`approval_threshold_pct` must be 1–100)." to also state that
+   `proposal_min_interval` may be `0` to disable the rate limit, matching the
+   constraint enforced by `validate_config` (which only checks `> 0` for the
+   other four parameters).
+3. **Step 5 `propose_upgrade` command** — added the missing `--title` and
+   `--metadata_hash` arguments. `propose_upgrade` requires seven parameters
+   including `title: String` and `metadata_hash: BytesN<32>`; the command
+   previously omitted both. Added a note that 64 hex zeros are the correct
+   `--metadata_hash` value when there is no off-chain metadata.
+
+**README.md** — two fixes:
+
+4. **Usage § "Propose an upgrade"** — same fix as walkthrough item 3: added the
+   missing `--title` and `--metadata_hash` arguments, plus a note on the zero
+   `metadata_hash`.
+5. **"How to reproduce this run" step 9** — same fix: added `--title` and
+   `--metadata_hash` to the `propose_upgrade` command in the testnet
+   reproduction steps.
+
+### Why
+
+All five fixes correct CLI examples that contradict the code because required
+function parameters were omitted. The contract function signatures are
+unchanged; only the documented commands were incomplete. No contract logic,
+tests, or doc comments were altered (no `.rs` files were changed), so the
+fixes are documentation-only. The other docs and all source doc comments were
+reviewed and found to be accurate; in particular, "token holders", the
+non-existent default timelock, and "timelock" used for the voting period were
+already corrected in earlier entries and do not recur.
+
+### Test results
+
+`bash scripts/check_claims.sh` → OK. `cargo fmt --all -- --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` are unaffected (no
+Rust source files were changed).
+
+Closes #103
+
+---
+
+## 2026-11-24 — docs/ledger-time-87 (Issue #87)
+
+### Changes
+
+**docs/ledger-time.md** — new file.
+
+Explains that Stellar ledgers close approximately every 5 seconds but that
+this is not guaranteed (the Stellar protocol targets 5–7 seconds). Provides a
+conversion table: 1 ledger ≈ 5 s, 720 ≈ 1 h, 17 280 ≈ 24 h, 120 960 ≈ 7 d.
+Explains that `voting_ends_at` and `executable_at` are ledger sequence numbers,
+not Unix timestamps, and that all timing in this contract is therefore
+approximate. Notes the TTL constants in `types.rs` as further examples of the
+same approximation. Includes practical guidance on choosing values with a
+safety buffer.
+
+### Why
+
+The README and walkthrough both mention the 5 s/ledger figure without
+explaining what it means in practice or that ledger timing is variable. Users
+setting `voting_period` and `timelock_delay` needed a single page to
+understand what these values mean in wall-clock terms and why the mapping is
+approximate.
+
+### Test results
+
+`bash scripts/check_claims.sh` → OK. No Rust source files were changed.
+
+Closes #87
+
+---
+
+## 2025-01-27 — test/example-target-second-constructor-fails-71 (Issue #71)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Added `test_example_target_second_constructor_fails`.
+
+The test deploys `ExampleTarget` via `env.register(ExampleTarget, (manager_id,))`,
+confirms `get_manager()` and `version()` return expected values, then attempts to
+invoke `__constructor` again via `env.try_invoke_contract` with a new manager
+address and asserts the result is an error. The Soroban host prevents re-invoking
+the constructor after deployment, so the second call fails at the host level.
+
+**Why:** The `example-target` doc comment states "The constructor is called
+**atomically** during deployment and cannot be called again." No test verified
+this invariant. The new test proves the host enforces it in the mock environment.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace
+--all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
+
+Closes #71
+
+## 2025-07-14 — test/execute-with-budget-consuming-target-65
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `budget_consuming_target_contract` sub-module: a helper contract whose `upgrade()` performs 8 storage writes and 8 storage reads before calling `update_current_contract_wasm`, simulating a migration-heavy upgrade.
+- Added `test_execute_with_budget_consuming_target`: runs the full governance flow (initialize → propose → vote × 3 → advance past voting → finalize → advance past timelock → execute) against the budget-consuming target and asserts the proposal transitions to `Executed`.
+
+**Why:** No test verified that `execute()` succeeds when the target's `upgrade()` performs significant work before calling `update_current_contract_wasm`. This is important for production contracts that do storage migration before swapping WASM.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes.
+
+Closes #65
+
+---
+
+## 2026-11-24 — test/get-proposal-unknown-id-57
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_get_proposal_unknown_id_fails`: initializes the contract via `setup()` with no proposals created, calls `client.try_get_proposal(&999u64)`, and asserts the result matches `Err(Ok(Error::ProposalNotFound))`.
+
+**Why:** `get_proposal` delegates to `load_proposal` in `governance.rs`, which returns `Error::ProposalNotFound` when `DataKey::Proposal(id)` is absent. Previously only `get_proposal(0)` (empty state) and `vote` on ID `999` were tested; this directly verifies `get_proposal` returns `Error::ProposalNotFound` for an arbitrary unknown ID.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 125 passed (115 in `soroban-upgrade-manager`), 0 failed; `wasm32v1-none` release build clean; `scripts/check_claims.sh` passed; fixture `SHA256SUMS` OK.
+
+Closes #57
+
+---
+
+## 2026-11-24 — test/execute-at-exactly-executable-at-51
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_execute_at_exactly_executable_at_succeeds`: initializes with `voting_period=100`, `timelock_delay=100`, quorum 3; proposes an upgrade of a `MockTarget`, casts 3 yes votes, advances past voting, finalizes, reads `executable_at` from `get_proposal` (asserting it is the finalize ledger + 100), sets the ledger sequence to exactly `executable_at` (not one beyond), calls `execute` and asserts the proposal is `Executed`.
+
+**Why:** `assert_timelock_passed` in `timelock.rs` rejects only `sequence < executable_at`, so the ledger equal to `executable_at` is the first one where execution is allowed. The suite tested `executable_at - 1` (fails) and `executable_at + 1` (succeeds), but not the boundary itself. Checked by mutation: changing the condition to `<=` makes the new test fail while `test_execute_one_ledger_before_executable_at_fails` still passes, so that off-by-one was previously undetected. No non-test code changed.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 128 passed (118 in `soroban-upgrade-manager`), 0 failed; `scripts/check_claims.sh` passed. From the workspace root, `cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml` succeeded. From `contracts/upgrade-manager/tests/fixtures/`, `shasum -a 256 -c SHA256SUMS` verified both `target_v1.wasm` and `target_v2.wasm`.
+
+Closes #51
+
+---
+
+## 2026-11-24 — test/event-vote-cast-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_proposal_created_data`: calls `propose_upgrade` with distinct `proposer`, `target`, and non-zero `new_wasm_hash`, locates the `("proposal", "created")` event via `event_data`, decodes its `(u64, Address, Address, BytesN<32>)` payload with `TryFromVal`, and asserts each field matches the values passed to `propose_upgrade`.
+- Fixed a compile error in the existing `event_data` helper (`(*data).clone()` → `data`, since `soroban_sdk::Val` is yielded by value from `env.events().all().iter()`).
+
+**Why:** `test_event_proposal_created` only checked that at least one event with topics `("proposal", "created")` was emitted, without verifying the payload tuple `(id, proposer, target, new_wasm_hash)`. A silent regression in the event data would go undetected.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `test::tests::test_event_proposal_created_data` passes (`120 passed` in `soroban-upgrade-manager`).
+
+---
+
+## 2026-11-25 — test/event-finalized-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_finalized_queued_data`: creates a proposal, casts 3 yes votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Queued)`.
+- Added `test_event_finalized_defeated_data`: creates a proposal, casts 3 no votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Defeated)`.
+
+**Why:** `test_event_finalized` only checked that at least one `("proposal", "finalized")` event was emitted without verifying the `(proposal_id, status)` payload. These tests verify both passing (`Queued`) and failing (`Defeated`) payload data.
+
+**Test results:** `cargo fmt --all -- --check` clean (local `cargo clippy` / `cargo test` blocked by offline DNS to `static.crates.io`; verified via CI).
+
+---
+
+## 2026-11-25 — test/minimum-voting-period-and-timelock
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_minimum_voting_period_and_timelock_full_lifecycle`: initializes with minimum valid timing config (`voting_period=1`, `timelock_delay=1`, `quorum=1`, `approval_threshold_pct=51`, `cooldown=0`), proposes an upgrade of `MockTarget` at ledger 0 (`created_at=0`, `voting_ends_at=1`), votes YES at ledger 0, advances to ledger 1 (`== voting_ends_at`) and confirms another YES vote is still accepted, advances to ledger 2 (`> voting_ends_at`) and finalizes to `Queued` (`executable_at=3`), confirms `execute` at ledger 2 fails with `Error::TimelockNotExpired`, and advances to ledger 3 (`== executable_at`) where `execute` succeeds and transitions the proposal to `Executed`.
+
+**Why:** The minimum legal values for `voting_period` and `timelock_delay` are both 1 ledger, and no test previously exercised the full propose → vote → finalize → execute lifecycle at these minimum boundaries. Off-by-one regressions in `<=`, `>`, `<`, or `>=` checks can manifest specifically at minimum values. No non-test code was changed.
+
+**Test results:** `cargo fmt --all -- --check` clean.
+
+## 2026-12-17 — feature/dependabot-config (PR closes #157)
+
+### Changes
+
+**.github/dependabot.yml** — New file. Dependabot configuration with two entries: `cargo` at directory `/` (the workspace root, which covers all six workspace members via the shared `Cargo.toml`) checking weekly on Mondays at 06:00 UTC, with a `soroban` group that batches all `soroban-*` crate updates into a single PR; `github-actions` at directory `/` also checking weekly on Mondays to keep workflow action versions current. `open-pull-requests-limit: 10` for each ecosystem.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** The repo had no dependabot configuration. Without it, `soroban-sdk = "22.0.11"` and other dependencies accumulate unnoticed updates. Setting `directory: /` for the cargo ecosystem covers all workspace members in one entry because Cargo resolves the entire workspace from the root `Cargo.toml`. Grouping `soroban-*` updates reduces PR noise when the SDK bumps multiple companion crates at once.
+
+**BREAKING:** None.
+
+**Test results:** N/A — configuration file only; no code changes. Config syntax follows the official Dependabot schema (version 2).

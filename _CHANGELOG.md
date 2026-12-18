@@ -1068,3 +1068,42 @@ already corrected in earlier entries and do not recur.
 Rust source files were changed).
 
 Closes #103
+
+---
+
+## 2025-01-20 — fix/remove-dead-code-215
+
+### Changes
+
+**contracts/upgrade-manager/src/types.rs**
+- Expanded `ProposalDefeated` doc comment to explicitly state: (1) it is never
+  returned, (2) why (`finalize()` returns `Ok(ProposalStatus::Defeated)`), and
+  (3) why it must be kept (removing it renumbers codes 9–25 → 8–24, breaking
+  clients that check error codes by integer value).
+
+**Why:** Issue #215 requested verifying that `ProposalDefeated` is truly never
+returned, checking all other variants and functions for dead code, and documenting
+findings. All verification results:
+
+- **`ProposalDefeated` (code 8):** confirmed never returned. All uses are in
+  documentation only (`README.md`, `docs/claims-audit.md`,
+  `docs/error-troubleshooting.md`). The variant is kept as a reserved code to
+  preserve the on-chain ABI — removing it would be a breaking change for any
+  off-chain client that checks the integer error code.
+- **All other 24 `Error` variants:** each has at least one `Err(Error::VariantName)`
+  reference outside `types.rs`, confirmed by grep.
+- **Functions:** all public functions in `lib.rs`, `governance.rs`, and
+  `timelock.rs` are imported and called; no unused functions found.
+- **Imports:** `soroban_sdk` imports in `governance.rs` (`symbol_short`, `vec`,
+  `Address`, `BytesN`, `Env`, `String`) and in `lib.rs` are all used; no
+  unused imports.
+- **Constants:** `INSTANCE_TTL_BUMP`, `PERSISTENT_TTL_BUMP`, and
+  `MAX_PROPOSALS_PAGE_LIMIT` each have multiple references outside `types.rs`.
+
+**BREAKING:** None. The variant is kept; no code or ABI changes.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace
+--all-targets -- -D warnings` clean; `cargo test --workspace` → no regressions
+(doc comment change only).
+
+Closes #215

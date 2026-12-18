@@ -368,10 +368,7 @@ pub fn create_proposal(
         .extend_ttl(&rate_key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
 
     // Emit "proposal_created" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("created")),
-        (id, proposer, target, new_wasm_hash),
-    );
+    emit_proposal_created(env, id, &proposer, &target, &new_wasm_hash);
 
     Ok(id)
 }
@@ -432,10 +429,7 @@ pub fn cast_vote(env: &Env, proposal_id: u64, voter: Address, approve: bool) -> 
     save_proposal(env, &proposal);
 
     // Emit "vote_cast" event.
-    env.events().publish(
-        (symbol_short!("vote"), symbol_short!("cast")),
-        (proposal_id, voter, approve, weight),
-    );
+    emit_vote_cast(env, proposal_id, &voter, approve, weight);
 
     Ok(())
 }
@@ -489,10 +483,7 @@ pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Er
     save_proposal(env, &proposal);
 
     // Emit "finalized" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("finalized")),
-        (proposal_id, proposal.status.clone()),
-    );
+    emit_finalized(env, proposal_id, &proposal.status);
 
     Ok(proposal.status)
 }
@@ -520,10 +511,7 @@ pub fn cancel_proposal(env: &Env, caller: &Address, proposal_id: u64) -> Result<
     save_proposal(env, &proposal);
 
     // Emit "cancelled" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("cancelled")),
-        (proposal_id, caller.clone()),
-    );
+    emit_cancelled(env, proposal_id, caller);
 
     Ok(())
 }
@@ -557,6 +545,49 @@ pub fn emit_executed(env: &Env, proposal_id: u64) {
     env.events().publish(
         (symbol_short!("proposal"), symbol_short!("executed")),
         proposal_id,
+    );
+}
+
+/// Emit the "proposal_created" event.
+pub fn emit_proposal_created(
+    env: &Env,
+    proposal_id: u64,
+    proposer: &Address,
+    target: &Address,
+    new_wasm_hash: &BytesN<32>,
+) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("created")),
+        (
+            proposal_id,
+            proposer.clone(),
+            target.clone(),
+            new_wasm_hash.clone(),
+        ),
+    );
+}
+
+/// Emit the "vote_cast" event.
+pub fn emit_vote_cast(env: &Env, proposal_id: u64, voter: &Address, approve: bool, weight: u32) {
+    env.events().publish(
+        (symbol_short!("vote"), symbol_short!("cast")),
+        (proposal_id, voter.clone(), approve, weight),
+    );
+}
+
+/// Emit the "finalized" event.
+pub fn emit_finalized(env: &Env, proposal_id: u64, status: &ProposalStatus) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("finalized")),
+        (proposal_id, status.clone()),
+    );
+}
+
+/// Emit the "cancelled" event.
+pub fn emit_cancelled(env: &Env, proposal_id: u64, caller: &Address) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("cancelled")),
+        (proposal_id, caller.clone()),
     );
 }
 

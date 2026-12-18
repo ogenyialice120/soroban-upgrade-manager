@@ -1068,3 +1068,35 @@ already corrected in earlier entries and do not recur.
 Rust source files were changed).
 
 Closes #103
+
+---
+
+## 2025-01-20 — feat/event-helpers-216
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs**
+- Added `emit_proposal_created(env, proposal_id, proposer, target, new_wasm_hash)` — emits topics `("proposal", "created")` with data `(id, proposer, target, new_wasm_hash)`.
+- Added `emit_vote_cast(env, proposal_id, voter, approve, weight)` — emits topics `("vote", "cast")` with data `(proposal_id, voter, approve, weight)`.
+- Added `emit_finalized(env, proposal_id, status)` — emits topics `("proposal", "finalized")` with data `(proposal_id, status)`.
+- Added `emit_cancelled(env, proposal_id, caller)` — emits topics `("proposal", "cancelled")` with data `(proposal_id, caller)`.
+- Replaced the four corresponding inline `env.events().publish(...)` calls in `create_proposal`, `cast_vote`, `finalize_voting`, and `cancel_proposal` with calls to the new helpers.
+
+**Why:** Event emission was inconsistent: `create_proposal`, `cast_vote`,
+`finalize_voting`, and `cancel_proposal` published events inline, while
+`initialize`, `update_config`, `transfer_admin`, and `execute` used named
+`emit_*` helpers (called from `lib.rs`). The new helpers bring all eight
+governance events to the same `emit_*` pattern, making the code easier to
+audit (all event topics and payloads are defined in one place per event) and
+consistent for contributors extending the contract.
+
+**Event topics and data payloads are unchanged** — this is a pure refactor.
+The `lib.rs` file was not changed.
+
+**BREAKING:** None. Event topics and data are identical before and after.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace
+--all-targets -- -D warnings` clean; `cargo test --workspace` → 116 passed,
+0 failed. All `test_event_*` tests pass.
+
+Closes #216

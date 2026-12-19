@@ -1007,3 +1007,42 @@ Documents the full design for making the admin's power to cancel a `Queued` prop
 **Test results:** N/A — design document only. No contract source or test changes. `bash scripts/check_claims.sh` → OK.
 
 Closes #112
+
+## 2025-01-23 — docs/doc-comments-errors-212 (Issue #212)
+
+### Changes
+
+**contracts/upgrade-manager/src/lib.rs** — Reviewed every public function's doc
+comment against `docs/claims-audit.md` and completed the `# Errors` sections:
+
+- `initialize`: Expanded from a combined line listing four errors to four separate
+  bullet entries (`InvalidVotingPeriod`, `InvalidTimelockDelay`, `InvalidQuorum`,
+  `InvalidThreshold`).
+- `update_config`: Replaced the vague "Validation errors for bad config values
+  (same as `initialize`)" line with four explicit bullet entries matching those in
+  `initialize`.
+- `propose_upgrade`: Added the missing `ProposalRateLimitExceeded` error — the
+  function can return this when `proposal_min_interval` > 0 and the proposer
+  submitted a proposal too recently, but it was absent from the doc comment.
+- `get_proposals`: Replaced the incorrect `NotInitialized` error (the function
+  uses `unwrap_or(0)` for the proposal count so it cannot return `NotInitialized`)
+  with the correct `ProposalNotFound` error (from `load_proposal` in the loop).
+
+All other public functions (`transfer_admin`, `vote`, `delegate`,
+`revoke_delegation`, `finalize`, `execute`, `cancel`, `get_proposal`,
+`get_config`, `get_admin`, `time_until_executable`) already had complete
+`# Errors` sections matching their actual error return paths.
+
+**Why:** `propose_upgrade` was missing `ProposalRateLimitExceeded`, which was
+added when the rate-limit feature was implemented but never added to the doc
+comment. `get_proposals` listed `NotInitialized` which the function cannot
+actually return; a caller relying on the doc comment would not handle
+`ProposalNotFound` and could receive an unexpected error. The vague "same as
+initialize" shorthand in `update_config` required readers to look up another
+function instead of seeing the full error list in one place.
+
+**BREAKING:** None. Doc comment changes only; no contract logic was changed.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #212

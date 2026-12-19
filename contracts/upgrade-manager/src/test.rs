@@ -261,6 +261,34 @@ mod tests {
         String::from_str(env, s)
     }
 
+    /// Setup with one Active proposal already created.
+    /// Returns `(env, admin, cid, client, proposal_id)`.
+    fn setup_with_proposal() -> (Env, Address, Address, UpgradeManagerClient<'static>, u64) {
+        let (env, admin, cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "v2"),
+            &desc(&env, "v2"),
+            &zero_hash(&env),
+        );
+        (env, admin, cid, client, id)
+    }
+
+    /// Setup with one Queued proposal (propose → 3× YES vote → advance past
+    /// voting → finalize). Returns `(env, admin, cid, client, proposal_id)`.
+    fn setup_with_queued_proposal() -> (Env, Address, Address, UpgradeManagerClient<'static>, u64) {
+        let (env, admin, cid, client, id) = setup_with_proposal();
+        for _ in 0..3 {
+            client.vote(&Address::generate(&env), &id, &true);
+        }
+        advance_past_voting(&env, &cid, id);
+        client.finalize(&id);
+        (env, admin, cid, client, id)
+    }
+
     /// Advance ledger 101 past voting_ends_at (voting_period=100).
     fn advance_past_voting(env: &Env, cid: &Address, proposal_id: u64) {
         const ADVANCE: u32 = 101;
@@ -978,16 +1006,7 @@ mod tests {
 
     #[test]
     fn test_vote_yes_no() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, _cid, client, id) = setup_with_proposal();
         client.vote(&Address::generate(&env), &id, &true);
         client.vote(&Address::generate(&env), &id, &true);
         client.vote(&Address::generate(&env), &id, &false);
@@ -998,16 +1017,7 @@ mod tests {
 
     #[test]
     fn test_double_vote_fails() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, _cid, client, id) = setup_with_proposal();
         let voter = Address::generate(&env);
         client.vote(&voter, &id, &true);
         assert_eq!(
@@ -1078,16 +1088,7 @@ mod tests {
     /// Voting one ledger after voting_ends_at must fail with VotingPeriodEnded.
     #[test]
     fn test_vote_after_voting_period_ends_fails() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, cid, client, id) = setup_with_proposal();
         advance_past_voting(&env, &cid, id); // ledger=101, voting_ends_at=100
         assert_eq!(
             client.try_vote(&Address::generate(&env), &id, &true),
@@ -1101,16 +1102,7 @@ mod tests {
 
     #[test]
     fn test_finalize_before_voting_ends_fails() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, _cid, client, id) = setup_with_proposal();
         for _ in 0..3 {
             client.vote(&Address::generate(&env), &id, &true);
         }
@@ -1533,21 +1525,7 @@ mod tests {
     /// Finalize on an already-Queued proposal fails with VotingClosed.
     #[test]
     fn test_finalize_already_queued_fails() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id);
+        let (_env, _admin, _cid, client, id) = setup_with_queued_proposal();
         assert_eq!(client.try_finalize(&id), Err(Ok(Error::VotingClosed)));
     }
 
@@ -1557,16 +1535,7 @@ mod tests {
 
     #[test]
     fn test_cancel_by_admin() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (_env, admin, _cid, client, id) = setup_with_proposal();
         client.cancel(&admin, &id);
         assert_eq!(client.get_proposal(&id).status, ProposalStatus::Cancelled);
     }
@@ -1574,37 +1543,14 @@ mod tests {
     /// Admin can cancel a Queued proposal.
     #[test]
     fn test_cancel_queued_proposal() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id); // → Queued
+        let (_env, admin, _cid, client, id) = setup_with_queued_proposal();
         client.cancel(&admin, &id);
         assert_eq!(client.get_proposal(&id).status, ProposalStatus::Cancelled);
     }
 
     #[test]
     fn test_cancel_by_non_admin_fails() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, _cid, client, id) = setup_with_proposal();
         let non_admin = Address::generate(&env);
         assert_eq!(
             client.try_cancel(&non_admin, &id),
@@ -1614,21 +1560,7 @@ mod tests {
 
     #[test]
     fn test_cancel_already_cancelled_fails() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id);
+        let (_env, admin, _cid, client, id) = setup_with_queued_proposal();
         client.cancel(&admin, &id);
         assert_eq!(
             client.try_cancel(&admin, &id),
@@ -1728,16 +1660,7 @@ mod tests {
 
     #[test]
     fn test_execute_fails_on_active_proposal() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (_env, _admin, _cid, client, id) = setup_with_proposal();
         assert_eq!(client.try_execute(&id), Err(Ok(Error::NotQueued)));
     }
 
@@ -1762,43 +1685,15 @@ mod tests {
 
     #[test]
     fn test_execute_fails_before_timelock() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id);
+        let (_env, _admin, _cid, client, id) = setup_with_queued_proposal();
         assert_eq!(client.try_execute(&id), Err(Ok(Error::TimelockNotExpired)));
     }
 
     /// Execute at exactly executable_at - 1 must still fail.
     #[test]
     fn test_execute_one_ledger_before_executable_at_fails() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id); // → Queued; executable_at = current + 17_280
-
+        let (env, _admin, cid, client, id) = setup_with_queued_proposal();
+        // proposal is now Queued; executable_at = current + 17_280
         const ADVANCE: u32 = 17_279; // one short of executable_at
         const BUMP: u32 = ADVANCE + 30_000;
         env.as_contract(&cid, || {
@@ -1859,16 +1754,7 @@ mod tests {
 
     #[test]
     fn test_time_until_executable() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, cid, client, id) = setup_with_proposal();
         assert_eq!(client.time_until_executable(&id), 0u32); // not Queued yet
 
         for _ in 0..3 {
@@ -2240,16 +2126,7 @@ mod tests {
     /// Verify propose_upgrade emits a proposal_created event.
     #[test]
     fn test_event_proposal_created() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, _cid, _client, _id) = setup_with_proposal();
         assert!(
             count_events(&env, symbol_short!("proposal"), symbol_short!("created")) >= 1,
             "must have proposal_created event"
@@ -2259,16 +2136,7 @@ mod tests {
     /// Verify vote emits a vote_cast event.
     #[test]
     fn test_event_vote_cast() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, _admin, _cid, client, id) = setup_with_proposal();
         client.vote(&Address::generate(&env), &id, &true);
         assert!(
             count_events(&env, symbol_short!("vote"), symbol_short!("cast")) >= 1,
@@ -2329,21 +2197,7 @@ mod tests {
     /// Verify finalize emits a finalized event.
     #[test]
     fn test_event_finalized() {
-        let (env, admin, cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id);
+        let (env, _admin, _cid, _client, _id) = setup_with_queued_proposal();
         assert!(
             count_events(&env, symbol_short!("proposal"), symbol_short!("finalized")) >= 1,
             "must have finalized event"
@@ -2400,16 +2254,7 @@ mod tests {
 
     #[test]
     fn test_event_cancelled() {
-        let (env, admin, _cid, client) = setup();
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (env, admin, _cid, client, id) = setup_with_proposal();
         client.cancel(&admin, &id);
         assert!(
             count_events(&env, symbol_short!("proposal"), symbol_short!("cancelled")) >= 1,
@@ -2556,16 +2401,7 @@ mod tests {
     // Backward-compatible test names preserved for existing snapshot files.
     #[test]
     fn test_execute_fails_on_active_proposal_compat() {
-        let (env, admin, _cid, client) = setup();
-        let target = env.register(MockTarget, ());
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
+        let (_env, _admin, _cid, client, id) = setup_with_proposal();
         assert_eq!(client.try_execute(&id), Err(Ok(Error::NotQueued)));
     }
 
@@ -2590,21 +2426,7 @@ mod tests {
 
     #[test]
     fn test_execute_fails_before_timelock_compat() {
-        let (env, admin, cid, client) = setup();
-        let target = env.register(MockTarget, ());
-        let id = client.propose_upgrade(
-            &admin,
-            &target,
-            &zero_hash(&env),
-            &title(&env, "v2"),
-            &desc(&env, "v2"),
-            &zero_hash(&env),
-        );
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id);
+        let (_env, _admin, _cid, client, id) = setup_with_queued_proposal();
         assert_eq!(client.try_execute(&id), Err(Ok(Error::TimelockNotExpired)));
     }
 

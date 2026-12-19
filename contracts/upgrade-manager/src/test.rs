@@ -1000,6 +1000,118 @@ mod tests {
         assert_eq!(client.finalize(&id), ProposalStatus::Queued);
     }
 
+    /// Two proposals created under different configs coexist on the same ledger
+    /// and each is evaluated under its own snapshotted rules.
+    ///
+    /// Proposal A is created under Q=3, T=51, VP=100, TL=17280.
+    /// Config is then updated to Q=1, T=66, VP=50, TL=100.
+    /// Proposal B is created under the new config.
+    /// After 3 YES votes on A and 1 YES on B, the ledger advances past both
+    /// voting periods (101 ledgers covers VP=100 for A and VP=50 for B).
+    /// Both are finalized as Queued, each using its own snapshot.
+    #[test]
+    fn test_interleaved_proposals_different_config_snapshots() {
+        // Initialize with the config that proposal A will snapshot.
+        let env = Env::default();
+        env.mock_all_auths();
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &100u32, &17_280u32, &3u32, &51u32);
+
+        // Create proposal A under Q=3, T=51, VP=100, TL=17280.
+        let target_a = Address::generate(&env);
+        let id_a = client.propose_upgrade(
+            &admin,
+            &target_a,
+            &zero_hash(&env),
+            &title(&env, "proposal A"),
+            &desc(&env, "proposal A"),
+            &zero_hash(&env),
+        );
+
+        // Verify A snapshotted the original config.
+        let pa = client.get_proposal(&id_a);
+        assert_eq!(pa.snap_quorum, 3);
+        assert_eq!(pa.snap_threshold_pct, 51);
+        assert_eq!(pa.snap_voting_period, 100);
+        assert_eq!(pa.snap_timelock_delay, 17_280);
+
+        // Update config — proposal B will snapshot these new values.
+        client.update_config(&admin, &50u32, &100u32, &1u32, &66u32);
+        assert_eq!(client.get_config().quorum, 1);
+
+        // Create proposal B under Q=1, T=66, VP=50, TL=100.
+        let target_b = Address::generate(&env);
+        let id_b = client.propose_upgrade(
+            &admin,
+            &target_b,
+            &zero_hash(&env),
+            &title(&env, "proposal B"),
+            &desc(&env, "proposal B"),
+            &zero_hash(&env),
+        );
+
+        // Verify B snapshotted the updated config.
+        let pb = client.get_proposal(&id_b);
+        assert_eq!(pb.snap_quorum, 1);
+        assert_eq!(pb.snap_threshold_pct, 66);
+        assert_eq!(pb.snap_voting_period, 50);
+        assert_eq!(pb.snap_timelock_delay, 100);
+
+        // The two proposals coexist on the same ledger with different snapshots.
+        assert_eq!(
+            client.get_proposal(&id_a).snap_quorum,
+            3,
+            "A's snap_quorum must still be 3 on the same live ledger as B"
+        );
+        assert_eq!(
+            client.get_proposal(&id_b).snap_quorum,
+            1,
+            "B's snap_quorum must be 1 on the same live ledger as A"
+        );
+
+        // Cast 3 YES votes on A — satisfies A's quorum=3 and threshold=51%.
+        for _ in 0..3 {
+            client.vote(&Address::generate(&env), &id_a, &true);
+        }
+        // Cast 1 YES vote on B — satisfies B's quorum=1 and threshold=66% (100% ≥ 66%).
+        client.vote(&Address::generate(&env), &id_b, &true);
+
+        // Advance 101 ledgers past the current ledger (0).
+        // A.voting_ends_at = 0 + 100 = 100, so 101 > 100 → A's voting period is over.
+        // B.voting_ends_at = 0 + 50  = 50,  so 101 > 50  → B's voting period is over.
+        const ADVANCE: u32 = 101;
+        const BUMP: u32 = ADVANCE + 30_000;
+        env.as_contract(&cid, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id_a), BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id_b), BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+
+        // Finalize A: quorum=3 met (3 total YES), threshold=51% met (100% ≥ 51%) → Queued.
+        assert_eq!(
+            client.finalize(&id_a),
+            ProposalStatus::Queued,
+            "proposal A must be Queued (Q=3 met, 100% YES ≥ 51%)"
+        );
+        // Finalize B: quorum=1 met (1 total YES), threshold=66% met (100% ≥ 66%) → Queued.
+        assert_eq!(
+            client.finalize(&id_b),
+            ProposalStatus::Queued,
+            "proposal B must be Queued (Q=1 met, 100% YES ≥ 66%)"
+        );
+
+        // Both proposals are Queued simultaneously, each with its own snapshot.
+        assert_eq!(client.get_proposal(&id_a).snap_quorum, 3);
+        assert_eq!(client.get_proposal(&id_b).snap_quorum, 1);
+    }
+
     // -----------------------------------------------------------------------
     // vote
     // -----------------------------------------------------------------------

@@ -110,7 +110,10 @@ mod tests {
     };
     use triple_target::{TripleTarget, TripleTargetClient};
 
-    use crate::types::{DataKey, Error, ProposalStatus, INSTANCE_TTL_BUMP, PERSISTENT_TTL_BUMP};
+    use crate::governance::{cast_vote, create_proposal, save_admin, save_config};
+    use crate::types::{
+        Config, DataKey, Error, ProposalStatus, INSTANCE_TTL_BUMP, PERSISTENT_TTL_BUMP,
+    };
 
     use super::fixture_target_contract::{FixtureTarget, FixtureTargetClient};
     use super::mock_target_contract::MockTarget;
@@ -167,6 +170,64 @@ mod tests {
                 .extend_ttl(&DataKey::Proposal(proposal_id), BUMP, BUMP);
         });
         env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+    }
+
+    // -----------------------------------------------------------------------
+    // auth_without_mock — no-auth success/failure helpers
+    // -----------------------------------------------------------------------
+
+    /// Seed admin + config + a fully voted proposal directly through the
+    /// crate's internal governance helpers, so the setup itself performs no
+    /// authenticated entry-point call. Only meaningful in an environment that
+    /// does NOT use `mock_all_auths()`.
+    fn seed_passing_proposal_no_auth(
+        env: &Env,
+        cid: &Address,
+        admin: &Address,
+        target: &Address,
+        wasm_hash: &BytesN<32>,
+    ) -> u64 {
+        env.as_contract(cid, || {
+            save_admin(env, admin);
+            save_config(
+                env,
+                &Config {
+                    voting_period: 1,
+                    timelock_delay: 1,
+                    quorum: 1,
+                    approval_threshold_pct: 51,
+                },
+            );
+            let id = create_proposal(
+                env,
+                admin.clone(),
+                target.clone(),
+                wasm_hash.clone(),
+                title(env, "auth coverage matrix"),
+                desc(env, "auth coverage matrix"),
+                zero_hash(env),
+            )
+            .expect("seeded proposal creation must succeed");
+            cast_vote(env, id, admin.clone(), true).expect("seeded vote must succeed");
+            id
+        })
+    }
+
+    /// Extend manager instance/proposal TTLs (and optionally the target's
+    /// instance TTL) before advancing the ledger sequence in tests.
+    fn bump_ttl_for_advance(env: &Env, cid: &Address, proposal_id: u64, target: Option<&Address>) {
+        const BUMP: u32 = 50_000;
+        env.as_contract(cid, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(proposal_id), BUMP, BUMP);
+        });
+        if let Some(target) = target {
+            env.as_contract(target, || {
+                env.storage().instance().extend_ttl(BUMP, BUMP);
+            });
+        }
     }
 
     /// Returns the number of events whose first two topics match the given symbols.
@@ -418,6 +479,145 @@ mod tests {
         let new_admin = Address::generate(&env);
         let result = client.try_transfer_admin(&caller, &new_admin);
         assert!(result.is_err(), "transfer_admin without auth must fail");
+    }
+
+    /// delegate requires the delegating address to authenticate.
+    #[test]
+    fn test_auth_delegate_without_auth_fails() {
+        let env = Env::default(); // no mock_all_auths
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let caller = Address::generate(&env);
+        let delegate_to = Address::generate(&env);
+        let result = client.try_delegate(&caller, &delegate_to);
+        assert!(result.is_err(), "delegate without auth must fail");
+    }
+
+    /// revoke_delegation requires the delegating address to authenticate.
+    #[test]
+    fn test_auth_revoke_delegation_without_auth_fails() {
+        let env = Env::default(); // no mock_all_auths
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let caller = Address::generate(&env);
+        let result = client.try_revoke_delegation(&caller);
+        assert!(result.is_err(), "revoke_delegation without auth must fail");
+    }
+
+    /// The admin address may act as proposer and voter: auth for those entry
+    /// points is caller-scoped (the signer), not role-scoped.
+    #[test]
+    fn test_auth_admin_as_proposer_and_voter_succeeds() {
+        let (env, admin, _cid, client) = setup();
+        let target = Address::generate(&env);
+        let id = client.propose_upgrade(
+            &admin,
+            &target,
+            &zero_hash(&env),
+            &title(&env, "admin proposes"),
+            &desc(&env, "admin proposes"),
+            &zero_hash(&env),
+        );
+        assert_eq!(client.vote(&admin, &id, &true).unwrap(), ());
+        let proposal = client.get_proposal(&id);
+        assert_eq!(proposal.proposer, admin);
+        assert_eq!(proposal.yes_votes, 1u32);
+    }
+
+    /// finalize performs no require_auth: it succeeds in an environment with
+    /// no mocked signatures. Setup state is seeded through internal helpers.
+    #[test]
+    fn test_auth_finalize_without_auth_succeeds() {
+        let env = Env::default(); // no mock_all_auths
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        let id = seed_passing_proposal_no_auth(&env, &cid, &admin, &target, &zero_hash(&env));
+        bump_ttl_for_advance(&env, &cid, id, None);
+        env.ledger().with_mut(|l| l.sequence_number += 5);
+
+        assert_eq!(
+            client.finalize(&id),
+            ProposalStatus::Queued,
+            "finalize must succeed without any signature"
+        );
+    }
+
+    /// execute performs no require_auth of its own: anyone may call it once the
+    /// timelock has passed. The target's upgrade() still authenticates the
+    /// manager (contract-address auth through the invocation tree), which is
+    /// satisfied because the manager is the calling contract.
+    #[test]
+    fn test_auth_execute_without_auth_succeeds() {
+        let env = Env::default(); // no mock_all_auths
+        let manager_id = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+
+        let wasm_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::new(&env));
+        let target_id = env.register_at(
+            &Address::generate(&env),
+            super::fixture_target_contract::FixtureTarget,
+            (manager_id.clone(),),
+        );
+        let target_client = FixtureTargetClient::new(&env, &target_id);
+        assert_eq!(target_client.get_manager(), manager_id);
+
+        let id = seed_passing_proposal_no_auth(&env, &manager_id, &admin, &target_id, &wasm_hash);
+        bump_ttl_for_advance(&env, &manager_id, id, Some(&target_id));
+        env.ledger().with_mut(|l| l.sequence_number += 5);
+        assert_eq!(client.finalize(&id), ProposalStatus::Queued);
+
+        bump_ttl_for_advance(&env, &manager_id, id, Some(&target_id));
+        env.ledger().with_mut(|l| l.sequence_number += 5);
+
+        client.execute(&id);
+        assert_eq!(
+            client.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "execute must succeed without any signature"
+        );
+    }
+
+    /// Read-only getters perform no require_auth: reads succeed without any
+    /// signature, and the error they return for unknown IDs proves the
+    /// contract body actually executed (rather than failing on auth).
+    #[test]
+    fn test_auth_read_only_getters_without_auth_succeed() {
+        let env = Env::default(); // no mock_all_auths
+        let cid = env.register(UpgradeManager, ());
+        let client = UpgradeManagerClient::new(&env, &cid);
+        let admin = Address::generate(&env);
+
+        env.as_contract(&cid, || {
+            save_admin(&env, &admin);
+            save_config(
+                &env,
+                &Config {
+                    voting_period: 1,
+                    timelock_delay: 1,
+                    quorum: 1,
+                    approval_threshold_pct: 51,
+                },
+            );
+        });
+
+        assert_eq!(client.get_admin(), admin);
+        let config = client.get_config();
+        assert_eq!(config.voting_period, 1u32);
+        assert_eq!(config.timelock_delay, 1u32);
+        assert_eq!(config.quorum, 1u32);
+        assert_eq!(config.approval_threshold_pct, 51u32);
+        assert_eq!(client.get_proposals(&0u64, &10u32).len(), 0);
+        assert!(matches!(client.try_get_proposal(&0u64), Err(Ok(Error::ProposalNotFound))));
+        assert!(matches!(
+            client.try_time_until_executable(&0u64),
+            Err(Ok(Error::ProposalNotFound))
+        ));
     }
 
     // -----------------------------------------------------------------------

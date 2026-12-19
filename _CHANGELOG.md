@@ -813,3 +813,72 @@ every term back to the code where it is enforced.
 **BREAKING:** None. New documentation file only; no contract source changes.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+## 2026-12-19 — docs/auth-coverage-matrix-198 (Issue #198)
+
+### Changes
+
+**docs/auth-coverage-matrix.md** — New file. Exhaustive authorization coverage
+matrix for every public entry point of the upgrade-manager.
+
+Contains four tables:
+
+- The two auth layers: host-level `Address::require_auth` signature checks vs
+  contract-level admin address equality (`governance::require_admin`), and which
+  functions use neither (`finalize`, `execute`, all getters).
+- Per-function auth rules (`require_auth` target, additional checks,
+  signature-free callability) derived from `lib.rs` and `governance.rs`.
+- An outcome matrix of function × caller type (admin / proposer / voter /
+  unsigned anyone), including the permissionless-bootstrap nuance of
+  `initialize`.
+- Every "should fail" auth case mapped to the exact test that proves it, plus
+  positive proofs that `finalize`, `execute`, and the getters succeed with no
+  signature at all.
+
+**contracts/upgrade-manager/src/test.rs** — Added tests closing the gaps the
+matrix exposed. All unsigned-caller tests run in `Env::default()` without
+`mock_all_auths()`, so the host-level auth rejection is exercised for real; the
+no-auth-success tests seed admin/config/proposal state through the crate's
+internal `governance` helpers (`save_admin`, `save_config`,
+`create_proposal`, `cast_vote`) so setup itself needs no authenticated call.
+
+New tests:
+
+- `test_auth_delegate_without_auth_fails` — unsigned `delegate` is rejected.
+- `test_auth_revoke_delegation_without_auth_fails` — unsigned
+  `revoke_delegation` is rejected.
+- `test_auth_admin_as_proposer_and_voter_succeeds` — proves `propose_upgrade`
+  and `vote` are signer-scoped, not role-scoped (admin may propose and vote).
+- `test_auth_finalize_without_auth_succeeds` — `finalize` returns
+  `Ok(Queued)` with no signature anywhere in the environment.
+- `test_auth_execute_without_auth_succeeds` — `execute` runs unsigned through
+  the full lifecycle against an auth-checking target (`FixtureTarget`), lands
+  `Executed`, and the target's `manager.require_auth()` is satisfied through the
+  invocation tree because the manager is the calling contract.
+- `test_auth_read_only_getters_without_auth_succeed` — unsigned
+  `get_admin`/`get_config`/`get_proposals` return values, and unsigned
+  `get_proposal`/`time_until_executable` reach the contract body (returning
+  `ProposalNotFound` for unknown IDs, proving auth did not short-circuit).
+
+New helpers: `seed_passing_proposal_no_auth` and `bump_ttl_for_advance`.
+
+**Why:** The security model — six signer-gated functions, three admin-gated
+functions, and a set of deliberately open functions (`finalize`, `execute`,
+getters) — was previously stated only implicitly across README tables and
+doc comments, and the open functions had no positive proof that they require no
+authentication (existing `test_auth_*` tests only covered failure cases, under
+mocked auths or fresh environments limited to initialize/propose/vote/cancel/
+update_config/transfer_admin). The matrix now states every case, and each case
+has a named test that either fails exactly as documented or succeeds exactly as
+documented.
+
+**BREAKING:** None. Contract source (`lib.rs`, `governance.rs`, `timelock.rs`,
+`types.rs`) is unchanged; only `src/test.rs` and a new docs file were touched.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. `cargo fmt --all
+-- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+`cargo test --workspace` could not be executed in this workspace container
+(no Rust toolchain installed: `cargo`/`rustc` not found); formatting of the
+edited regions was checked manually against rustfmt conventions (≤ 100-column
+lines, rustfmt-style vertical layouts). Run the three cargo commands before
+merging.

@@ -925,3 +925,43 @@ were modified.
 `cargo clippy --workspace --all-targets -- -D warnings` OK;
 `cargo test --workspace` → 102 passed, 0 failed
 (includes the new `test_storage_migrates_old_key_to_new_key_on_upgrade`).
+
+---
+
+## 2026-11-10 — docs/arithmetic-overflow-checklist-200
+
+### Changes
+
+**docs/arithmetic-overflow-analysis.md** (new file)
+
+Systematic review of every arithmetic operation in `governance.rs` and
+`timelock.rs` (and the relevant pagination arithmetic in `lib.rs`), documenting
+overflow protection for each.
+
+Findings:
+
+- 14 arithmetic operations identified across the three files.
+- All 14 are overflow-safe. No silent integer overflow is possible in any
+  reachable execution path.
+- 10 operations use `checked_add`, returning `Error::Overflow (15)` on failure.
+- 2 operations use `saturating_sub`, which saturates to 0 rather than panicking.
+- 2 multiplications in the threshold check are safe by type widening: both
+  operands are cast from `u32` to `u64` before the multiplication, and
+  `u32::MAX * 100 ≈ 4.3 × 10¹¹` is well within `u64::MAX ≈ 1.84 × 10¹⁹`.
+- `increment_delegation_count` uses `checked_add` but `.expect` (panics) rather
+  than returning `Error::Overflow`. The transaction still reverts cleanly on
+  overflow; the behaviour is inconsistent with the rest of the contract but is
+  not a security risk.
+- The document includes a proof that the threshold multiplication cannot
+  overflow, showing the full `u32::MAX * 100` calculation against `u64::MAX`.
+
+**Why:** Issue #200 requested a systematic review of every arithmetic operation
+with documentation of overflow safety. The analysis confirms the contract is
+correct and provides a reference for future contributors.
+
+**BREAKING:** None. New documentation file only; no contract source was changed.
+
+**Test results:** `bash scripts/check_claims.sh` → OK (no new VERIFIED rows
+added; no tests reference this doc).
+
+Closes #200

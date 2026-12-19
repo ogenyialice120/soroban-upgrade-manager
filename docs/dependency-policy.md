@@ -1,132 +1,118 @@
-# Dependency Review Policy
+# Dependency Policy
 
-This document describes how the project evaluates new dependencies before they
-are added, who is responsible for reviewing them, and what tooling to use.
+This document describes how dependency changes are evaluated, reviewed, and
+approved in this repository.
 
 ---
 
 ## Current dependencies
 
-### Runtime
+**Runtime dependency:**
 
 | Crate | Version | Maintainer | License |
-|-------|---------|-----------|---------|
-| `soroban-sdk` | 22.0.11 | Stellar Development Foundation | Apache-2.0 |
+|-------|---------|------------|---------|
+| `soroban-sdk` | `22.0.11` | Stellar Development Foundation | Apache-2.0 |
 
 `soroban-sdk` is the only runtime dependency. It is maintained by the Stellar
-team, has no known CVEs, and is a required foundation for any Soroban contract.
+team, has no known CVEs, and meets all criteria below.
 
-### Dev-only
+**Dev dependencies:**
 
-| Crate | Used for |
-|-------|---------|
-| `soroban-sdk` (with `testutils` feature) | Test harness and mock environment |
-| `example-target` (workspace member) | Fixture contract for upgrade tests |
-| `sha2` | SHA-256 checksum verification in tests |
+| Crate | Version | Purpose |
+|-------|---------|---------|
+| `soroban-sdk` (testutils feature) | `22.0.11` | Test environment and mock host |
+| `example-target` | workspace | Integration test fixture |
+| `sha2` | `0.10.9` | Fixture SHA-256 verification in tests |
 
-Dev-only dependencies are held to the same evaluation criteria as runtime
-dependencies. They affect contributor security (supply-chain risk during `cargo
-test`) even though they do not ship in the WASM artifact.
+Dev dependencies are held to the same criteria as runtime dependencies.
 
 ---
 
 ## Criteria for adding a new dependency
 
-Before proposing a new dependency in a PR, verify all five criteria:
+A dependency may be added only if it meets **all** of the following:
 
-1. **Actively maintained** — the crate has had a release or meaningful commit
-   activity within the past 12 months. Check the crate's repository and
-   crates.io "last updated" date.
+1. **Actively maintained.** The crate has had at least one release in the past
+   18 months, or is a foundational crate with a clear maintenance commitment
+   (e.g., maintained by a major organisation). Check the crate's repository
+   and crates.io page for recent activity.
 
-2. **No known CVEs** — run `cargo audit` (see below) and confirm the crate and
-   all its transitive dependencies have no reported advisories.
+2. **No known CVEs.** Run `cargo audit` before opening the PR. The audit must
+   pass with zero vulnerabilities for the new crate and its transitive
+   dependencies.
 
-3. **Minimal transitive dependencies** — prefer crates with few or no
-   transitive dependencies. Each transitive dependency is an additional audit
-   surface. Run `cargo tree -p <crate>` to inspect the full dependency subtree.
+3. **Minimal transitive dependencies.** Prefer crates with few or no
+   transitive dependencies. If a dependency brings in a large dependency tree,
+   the PR description must justify the trade-off.
 
-4. **MIT or Apache-2.0 license** — the crate must be licensed under MIT,
-   Apache-2.0, or a dual MIT/Apache-2.0 license. Other licenses require explicit
-   maintainer approval before the PR can be merged.
+4. **MIT or Apache-2.0 license** (or both). Dual MIT/Apache-2.0 is the Rust
+   ecosystem standard and is compatible with this repository's Apache-2.0
+   license. Any other license requires explicit maintainer approval.
 
-5. **Justified need** — the dependency must solve a problem that cannot be
-   addressed with existing dependencies or a small amount of inline code. State
-   the justification clearly in the PR description.
-
----
-
-## Who reviews dependency changes
-
-The **project maintainer** reviews all dependency additions and version bumps.
-No dependency change merges without maintainer approval, regardless of how
-small the change appears in `Cargo.toml`.
-
-For security-sensitive changes (e.g. cryptography crates, network clients),
-a second reviewer is strongly recommended before merging.
+5. **Justified need.** The PR description must explain what the dependency
+   does, why it is needed, and why the need cannot be met by the standard
+   library or an existing dependency.
 
 ---
 
-## How to check a new dependency
+## Review process
 
-### 1. Run `cargo audit`
+All dependency changes (additions, removals, and version bumps) are reviewed
+by a maintainer before merge.
 
-[`cargo-audit`](https://crates.io/crates/cargo-audit) checks `Cargo.lock`
-against the [RustSec Advisory Database](https://rustsec.org/).
+**When opening a PR that changes a dependency:**
+
+1. Add the dependency to `Cargo.toml` and run `cargo update` to update
+   `Cargo.lock`.
+2. Run `cargo audit` and include the output (or a summary) in the PR
+   description.
+3. State the crate's license, last release date, and the reason it is needed.
+4. If the crate adds transitive dependencies, list them and confirm they also
+   pass `cargo audit`.
+
+The maintainer will review the PR description and check the crate on
+[crates.io](https://crates.io) before approving.
+
+---
+
+## How to check
+
+### Check for known CVEs
 
 ```bash
-# Install once
-cargo install cargo-audit
-
-# Run from the repo root
+cargo install cargo-audit   # first time only
 cargo audit
 ```
 
-A clean run prints `No vulnerabilities found`. If advisories are reported,
-do not add the dependency until they are resolved or explicitly acknowledged
-with a documented rationale.
+`cargo audit` queries the [RustSec Advisory Database](https://rustsec.org) and
+reports any crates in the dependency tree with known vulnerabilities.
 
-Include the `cargo audit` output in the PR description when adding or bumping
-a dependency.
+### Inspect a crate on crates.io
 
-### 2. Inspect the crate on crates.io
+Go to `https://crates.io/crates/<crate-name>` and check:
 
-Visit `https://crates.io/crates/<name>` and check:
-
-- **Last updated** — confirms active maintenance.
-- **Downloads** — high download counts suggest the crate is widely used and
-  scrutinised by the community.
-- **Repository link** — verify the source repository is accessible and not
-  archived.
-- **License** — confirm MIT or Apache-2.0.
-- **Dependencies tab** — scan for unexpected transitive dependencies.
-
-### 3. Check the dependency tree
-
-```bash
-cargo tree -p <crate-name>
-```
-
-Review the full subtree for unfamiliar or heavyweight crates.
+- **Recent downloads and releases** — signals active maintenance.
+- **Repository link** — verify it points to an active repository with recent
+  commits or a clear long-term-support statement.
+- **License** — confirm MIT and/or Apache-2.0.
+- **Dependencies** — review the crate's own dependency list.
 
 ---
 
-## Planned CI enforcement
+## Automated enforcement (planned)
 
-Automated dependency auditing via
-[`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) or `cargo audit`
-in CI is tracked as a future improvement. Until that is in place, the manual
-steps above are required for every dependency change.
+A `cargo-deny` or `cargo-audit` CI step is tracked in the issue tracker
+(cargo-deny/cargo-audit CI tracking issue). Until that step exists, the checks
+above must be run manually and the results included in the PR description.
+
+Once CI enforcement is in place, a PR that introduces a dependency failing the
+audit will be blocked automatically.
 
 ---
 
-## Version bumps
+## Removal and version bumps
 
-Bumping an existing dependency to a new version follows the same process as
-adding a new one: run `cargo audit`, check the crate's changelog for breaking
-changes or newly introduced dependencies, and document the rationale in the PR.
-
-## Removing a dependency
-
-When removing a dependency, verify that no other workspace member still depends
-on it, then delete the entry from `Cargo.toml` and run `cargo update` to prune
-`Cargo.lock`. Note the removal in the PR description and in `_CHANGELOG.md`.
+- **Removing a dependency** requires a PR with a brief explanation of why it
+  is no longer needed. No audit output is required.
+- **Bumping a version** requires running `cargo audit` after the bump and
+  including the result in the PR description.

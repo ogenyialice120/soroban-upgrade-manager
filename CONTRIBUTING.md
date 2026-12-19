@@ -44,6 +44,28 @@ To contribute code to this repository, you will need to set up your local develo
 
 ---
 
+## 🪝 Pre-commit hooks
+
+The repository includes a `.pre-commit-config.yaml` that runs formatting and
+lint checks before each `git commit`. Install [pre-commit](https://pre-commit.com)
+and register the hooks once:
+
+```bash
+pip install pre-commit
+pre-commit install
+```
+
+To run all hooks against every file manually:
+
+```bash
+pre-commit run --all-files
+```
+
+See [`docs/pre-commit.md`](docs/pre-commit.md) for a full description of every
+configured hook.
+
+---
+
 ## 💡 How Can I Contribute?
 
 ### 1. Reporting Bugs

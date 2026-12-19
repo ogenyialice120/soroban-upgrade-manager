@@ -1249,62 +1249,48 @@ Closes #51
 
 **Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
 
-## 2026-12-19 — scripts/check-all-ci-164 (Issue #164)
+## 2026-12-19 — scripts/vote-wrapper-166 (Issue #166)
 
 ### Changes
 
-**scripts/check_all.sh** — New executable script mirroring
-`.github/workflows/ci.yml` locally.
+**scripts/vote.sh** — New executable wrapper script around
+`stellar contract invoke ... -- vote`.
 
-- Runs every CI check in the workflow's exact order, each in its own step
-  function: `cargo fmt --all -- --check`;
-  `cargo clippy --workspace --all-targets -- -D warnings`;
-  `cargo build --workspace`; `cargo test --workspace`; the wasm release build
-  (`cargo build --target wasm32v1-none --release --manifest-path
-  contracts/upgrade-manager/Cargo.toml`); `bash scripts/check_claims.sh`;
-  and fixture verification (`sha256sum -c SHA256SUMS` inside
-  `contracts/upgrade-manager/tests/fixtures`).
-- Uses `set -euo pipefail`; every step function is invoked as an `if`
-  condition so `set -e` does not abort the run on a failing check, and each
-  outcome is recorded in PASS/FAIL arrays.
-- Prints the check name before each step (`==> label`) and its verdict after
-  (`<== PASS/FAIL: label`), then a final summary table listing every step's
-  result plus an aggregate line. Exits 0 only when all checks pass, 1 when any
-  failed, and 2 on bad usage.
-- Supports `-h/--help` describing all seven checks; rejects unknown
-  arguments.
-- Resolves the repo root from the script location, so it can be run from any
-  working directory; adds the `wasm32v1-none` target best-effort via rustup
-  before the wasm step (mirroring `scripts/build_fixtures.sh`); verifies
-  `cargo` is installed up front.
+- Accepts `--manager`, `--source` (CLI key name that signs), `--network`
+  (default `testnet`), `--voter`, `--proposal-id`, and `--approve true|false`,
+  plus `--opt=value` forms and `-h/--help`.
+- Validates required options, rejects non-boolean `--approve` values and
+  non-numeric proposal IDs before invoking the CLI.
+- Checks that the `stellar` binary is installed.
+- Invokes the contract exactly as documented in README.md Usage section 3:
+  `vote --voter <ADDR> --proposal_id <ID> --approve <BOOL>`.
+- Prints a success line, or the CLI error output followed by a human-readable
+  hint for known contract errors (`ProposalNotFound`, `VotingClosed`,
+  `VotingPeriodEnded`/`VotingStillActive`, `AlreadyVoted`, `HasDelegated`,
+  `NotInitialized`).
 
-**Why:** Contributors currently have to read `.github/workflows/ci.yml` and
-re-type seven commands to reproduce CI before pushing, and failures surface
-only after the push. A single mirror script lets them run the identical
-pipeline locally in one command, see a per-check pass/fail summary, and get the
-same non-zero exit status CI would — catching formatting, lint, build, test,
-wasm, claims-audit, and fixture-checksum problems before opening a PR.
+**Why:** Voting requires the caller to sign with the voter's key and pass the
+exact argument names expected by `vote(voter, proposal_id, approve)`. The raw
+invoke command is long and easy to get wrong (wrong flag name, missing
+`--source`, `--approve` given as `yes`). The wrapper centralizes the correct
+invocation, validates inputs up front, and turns contract error codes into
+plain-language hints so a voter can self-diagnose failures such as double
+voting or voting after the window closed.
 
-**BREAKING:** None. New script only; no existing scripts, workflow files, or
-contract sources were modified.
+**BREAKING:** None. New script only; no existing scripts or contract sources
+were modified.
 
-**Test results:** A full local run on this branch produced:
-PASS cargo fmt --check; FAIL cargo clippy -D warnings; PASS cargo build
-(native); FAIL cargo test; PASS cargo build (wasm release) —
-`target/wasm32v1-none/release/soroban_upgrade_manager.wasm` was produced;
-PASS check_claims.sh ("OK: All claims audit checks passed."); PASS fixture
-SHA256SUMS (target_v1.wasm and target_v2.wasm both OK); the script printed the
-per-step verdicts plus the summary table and exited 1, matching the two
-failing checks. The two FAILs reproduce pre-existing breakage on `main`
-itself, in `contracts/upgrade-manager/src/test.rs`: the issue-#203
-property-test module references `proptest` (test.rs:4400, 4427, 4560) while
-`proptest` is absent from `[dev-dependencies]` in
-`contracts/upgrade-manager/Cargo.toml` (only a stale `Cargo.lock` record
-remains), a `Config` initializer (test.rs:4415) omits the required
-`proposal_min_interval` field, and two imports (test.rs:4398-4399) are
-unused — the same failures CI would report for the current `main` commit.
-Also verified: `bash scripts/check_all.sh --help` exits 0 and prints the
-check list; an unknown argument exits 2 with usage; `bash -n
-scripts/check_all.sh` clean; `shellcheck scripts/check_all.sh` clean.
+**Test results:** `bash scripts/vote.sh --help` prints usage and exits 0;
+missing/invalid options (`--proposal-id x`, `--approve maybe`, absent
+required flags) exit non-zero with an ERROR line; `stellar`-missing path
+exits non-zero with the install hint; `bash -n scripts/vote.sh` clean;
+`shellcheck scripts/vote.sh` clean. No Rust files were
+touched. For the record, on this branch `cargo fmt --all -- --check` passes,
+while `cargo clippy ... -D warnings` and `cargo test --workspace` fail for
+pre-existing reasons in `contracts/upgrade-manager/src/test.rs` on `main`:
+`proptest` is referenced (test.rs:4400, 4427, 4560) but absent from
+dev-dependencies, a `Config` initializer (test.rs:4415) omits the required
+`proposal_min_interval` field, and two imports (test.rs:4398-4399) are unused.
+Fixing those is out of scope for this PR.
 
-Closes #164
+Closes #166

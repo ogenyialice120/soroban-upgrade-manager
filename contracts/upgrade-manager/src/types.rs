@@ -21,6 +21,9 @@ pub enum DataKey {
     Delegation(Address),
     /// Delegation count: number of voters delegated to `delegate`: (delegate)
     DelegationCount(Address),
+    /// Ledger sequence of the most recent successful proposal from this address.
+    /// Used to enforce the per-address proposal rate limit.
+    LastProposalLedger(Address),
 }
 
 // ---------------------------------------------------------------------------
@@ -38,6 +41,22 @@ pub const PERSISTENT_TTL_BUMP: u32 = 2_592_000;
 /// Maximum number of proposals returned by `get_proposals` in a single call.
 /// Limits gas cost of reading multiple proposal entries from storage.
 pub const MAX_PROPOSALS_PAGE_LIMIT: u32 = 50;
+
+/// Maximum allowed byte length for a proposal description.
+/// Descriptions longer than this are rejected with `Error::DescriptionTooLong`.
+pub const MAX_DESCRIPTION_LEN: u32 = 256;
+
+/// Maximum allowed byte length for a proposal title.
+/// Titles longer than this are rejected with `Error::TitleTooLong`.
+pub const MAX_TITLE_LEN: u32 = 128;
+
+/// Maximum valid value for `approval_threshold_pct` (100 = unanimous).
+/// Values above this are rejected with `Error::InvalidThreshold`.
+pub const MAX_THRESHOLD_PCT: u32 = 100;
+
+/// Minimum valid value for `approval_threshold_pct`.
+/// Zero is rejected with `Error::InvalidThreshold`.
+pub const MIN_THRESHOLD_PCT: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -61,6 +80,10 @@ pub struct Config {
     /// Votes are weighted equally (1 per address); this is the threshold of
     /// yes/(yes+no) * 100 that must be reached (e.g. 51 = simple majority).
     pub approval_threshold_pct: u32,
+    /// Minimum ledgers that must elapse between successive proposals from the
+    /// same address. Set to 0 to disable the rate limit (allow unlimited
+    /// proposals). At ~5 s/ledger, 720 ledgers ≈ 1 hour.
+    pub proposal_min_interval: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -150,8 +173,15 @@ pub enum Error {
     NotQueued = 6,
     /// The timelock period has not yet elapsed.
     TimelockNotExpired = 7,
-    /// Proposal did not reach the required quorum or approval threshold.
-    /// Note: finalize() returns ProposalStatus::Defeated rather than this error.
+    /// Reserved error code — never returned by any contract function.
+    ///
+    /// When a proposal fails finalization (quorum not met or threshold not
+    /// reached), `finalize()` returns `Ok(ProposalStatus::Defeated)` as a
+    /// success value rather than this error.
+    ///
+    /// This variant is kept to hold error code 8 in the on-chain ABI.
+    /// Removing it would renumber all subsequent codes (9–25 → 8–24),
+    /// breaking any off-chain client that checks error codes by integer value.
     ProposalDefeated = 8,
     /// Provided description exceeds the 256-byte limit.
     DescriptionTooLong = 9,
@@ -185,4 +215,6 @@ pub enum Error {
     CannotDelegateToSelf = 23,
     /// Address has not delegated; nothing to revoke.
     NotDelegating = 24,
+    /// Proposer has submitted a proposal too recently; must wait proposal_min_interval ledgers.
+    ProposalRateLimitExceeded = 25,
 }

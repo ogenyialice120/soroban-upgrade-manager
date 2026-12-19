@@ -752,3 +752,30 @@ Every step matches `.github/workflows/release.yml` exactly: toolchain `1.88.0`, 
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+
+---
+
+## 2026-10-28 — docs/cross-contract-error-handling-222
+
+### Changes
+
+**contracts/upgrade-manager/src/lib.rs**
+- Extended the `execute()` doc comment with a "Cross-contract call failure handling" section that explains: (a) `invoke_contract` does not return a `Result`, so host-level `HostError`s cannot be caught in-contract; (b) why an `UpgradeFailed` error variant was evaluated and rejected; (c) the observable behavior (`try_execute` returns `Err(Err(_))`, proposal stays `Queued`); and (d) that this is verified by `test_failed_upgrade_leaves_proposal_queued`.
+
+**contracts/upgrade-manager/src/governance.rs**
+- Extended the `invoke_upgrade()` doc comment to describe the `HostError` abort behavior, the transaction revert guarantee, and the reference test.
+
+**docs/claims-audit.md**
+- Added a "Cross-contract Call Failure Handling (#222)" design decision entry with the three-point rationale for not adding `UpgradeFailed`.
+
+**Why:** Issue #222 asked whether a new `UpgradeFailed` error variant would improve UX for clients. After evaluation: Soroban's `env.invoke_contract` does not return a `Result`, so any failure raises a `HostError` that aborts the entire transaction. There is no way to catch this in-contract and return a specific error code. Adding the variant would be misleading. The limitation is now documented clearly in source and in the design decisions log.
+
+**BREAKING:** None. No runtime behavior or API changes; documentation only.
+
+**Test results:**
+- `cargo fmt --all -- --check` → clean
+- `cargo clippy --workspace --all-targets -- -D warnings` → clean
+- `cargo test --workspace` → 84 passed, 0 failed
+- `bash scripts/check_claims.sh` → OK
+
+Closes #222

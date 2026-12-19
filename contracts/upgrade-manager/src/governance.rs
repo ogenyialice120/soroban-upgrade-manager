@@ -540,6 +540,17 @@ pub fn emit_executed(env: &Env, proposal_id: u64) {
 
 /// Call target.upgrade(new_wasm_hash) via cross-contract invocation.
 /// Should be called by execute() after setting proposal status to Executed.
+///
+/// ## Failure behavior
+///
+/// If the target contract's `upgrade()` call fails for any reason (missing
+/// function, panic, auth rejection), the host raises a `HostError` that
+/// aborts the entire transaction. This contract has no way to catch or
+/// convert a `HostError` into a contract `Error` code — `invoke_contract`
+/// does not return a `Result`. The abort unwinds all state changes made in
+/// the same transaction, so the proposal reverts to `Queued` and can be
+/// retried. See `test_failed_upgrade_leaves_proposal_queued` for the
+/// verified behavior.
 pub fn invoke_upgrade(env: &Env, target: &Address, new_wasm_hash: &BytesN<32>) {
     env.invoke_contract::<()>(
         target,

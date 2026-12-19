@@ -147,3 +147,19 @@ that implements it and the test that verifies it.
 | R12 | "Rust 1.74+" in CONTRIBUTING | Old CONTRIBUTING | Part C will determine the real minimum; 1.74 is unverified | REWORDED to "Latest stable" |
 | R13 | Clone URL was `https://github.com` | Old CONTRIBUTING | Incomplete URL | REWORDED to full repo URL |
 | R14 | "Open an Issue using the bug template" | Old CONTRIBUTING | No bug template exists in repo | REWORDED to "Open a GitHub Issue" |
+
+### Cross-contract Call Failure Handling (#222)
+
+**Issue:** Should an `UpgradeFailed` error variant be added to `Error` so callers receive a specific error code when the target's `upgrade()` call fails?
+
+**Decision:** No `UpgradeFailed` variant is added. Reasoning:
+
+1. **`invoke_contract` does not return a `Result`.** Soroban's `env.invoke_contract::<()>()` either succeeds or raises a host-level `HostError` that immediately aborts the transaction. There is no in-contract mechanism to catch a `HostError` and convert it to a contract `Error` code. An `UpgradeFailed` variant could never actually be returned by `execute()`.
+
+2. **Transaction revert provides the safety guarantee.** Because a failed cross-contract call aborts the entire transaction, all state changes (including the `proposal.status = Executed` write) are reverted atomically. The proposal remains `Queued` and callers can inspect the host error, fix the target contract, and retry.
+
+3. **Observable behavior is already tested.** `test_failed_upgrade_leaves_proposal_queued` verifies that `try_execute()` returns `Err(Err(_))` (a host error, not a contract error) and that the proposal remains `Queued` after the failed call.
+
+**Documentation added:**
+- Extended doc comment on `execute()` in `lib.rs` to explain the failure model, why `UpgradeFailed` cannot be added, and what callers observe.
+- Extended doc comment on `invoke_upgrade()` in `governance.rs` to describe the `HostError` abort behavior and reference the test.

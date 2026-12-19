@@ -1248,3 +1248,44 @@ Closes #51
 **BREAKING:** None — no existing scripts were modified.
 
 **Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
+
+## 2026-12-19 — scripts/execute-wrapper-168 (Issue #168)
+
+### Changes
+
+**scripts/execute.sh** — New executable wrapper script around
+`stellar contract invoke ... -- execute`.
+
+- Accepts `--manager`, `--network` (default `testnet`), and `--proposal-id`,
+  plus `--opt=value` forms and `-h/--help`.
+- Deliberately takes no `--source` option: `execute(proposal_id)` authenticates
+  no address, so anyone can call it; the script mirrors the README Usage
+  section 5 invoke (`--id <MANAGER> --network <NETWORK> -- execute
+  --proposal_id <ID>`).
+- Validates required options and rejects non-numeric proposal IDs before
+  invoking the CLI.
+- Checks that the `stellar` binary is installed.
+- Prints a success line ("proposal executed; the target contract WASM was
+  replaced"), or the CLI error output plus a human-readable hint for known
+  contract errors: `TimelockNotExpired` (wait until `executable_at`),
+  `NotQueued` (finalize first / already terminal), `ProposalNotFound`,
+  `NotInitialized`.
+
+**Why:** Execution is the final lifecycle step and the raw invoke command
+gives operators no feedback beyond a bare exit status when the timelock has
+not expired or the proposal was never queued. The wrapper standardizes the
+call for the vote/finalize/execute operator runbook and translates the
+contract's error codes into actionable next steps, reducing support noise at
+exactly the moment an upgrade lands.
+
+**BREAKING:** None. New script only; no existing scripts or contract sources
+were modified.
+
+**Test results:** `bash scripts/execute.sh --help` prints usage and exits 0;
+missing/invalid options (`--proposal-id abc`, absent `--manager`) exit
+non-zero with an ERROR line; `stellar`-missing path exits non-zero with the
+install hint; `bash -n scripts/execute.sh` clean;
+`shellcheck scripts/execute.sh` clean. No Rust files were touched, so the
+Rust CI checks (fmt, clippy, build, test, wasm build) are unaffected.
+
+Closes #168

@@ -277,6 +277,28 @@ impl UpgradeManager {
     /// (checks-effects-interactions pattern). If the target call fails, the
     /// entire transaction reverts, keeping the proposal Queued.
     ///
+    /// ## Cross-contract call failure handling
+    ///
+    /// When `invoke_upgrade` calls the target's `upgrade()` function and that
+    /// call fails (e.g., the target has no `upgrade()` function, the target
+    /// panics, or the target's auth check rejects the call), the host raises a
+    /// `HostError`. This is NOT one of the manager's `Error` variants.
+    ///
+    /// **Why no `UpgradeFailed` error variant exists:** Soroban's
+    /// `env.invoke_contract` does not return a `Result` — it either succeeds or
+    /// aborts the entire transaction with a host-level `HostError`. There is no
+    /// in-contract mechanism to catch a `HostError` and convert it to a contract
+    /// `Error` code. Adding an `UpgradeFailed` variant would therefore be
+    /// misleading: the error can never actually be returned by this function.
+    ///
+    /// **Observable behavior when the target call fails:**
+    /// - `try_execute()` returns `Err(Err(HostError(...)))` (a host error, not
+    ///   `Err(Ok(Error::...))` which would be a contract error).
+    /// - Because the entire transaction reverts, the `Executed` status write is
+    ///   undone and the proposal remains `Queued`. The caller can retry after
+    ///   investigating why the target's `upgrade()` failed.
+    /// - This behavior is verified by `test_failed_upgrade_leaves_proposal_queued`.
+    ///
     /// # Errors
     /// - `ProposalNotFound`   — unknown proposal ID.
     /// - `NotQueued`          — proposal is not in the Queued state.

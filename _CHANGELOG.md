@@ -1249,62 +1249,48 @@ Closes #51
 
 **Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
 
-## 2026-12-19 — github/release-notes-template-163 (Issue #163)
+## 2026-12-19 — scripts/vote-wrapper-166 (Issue #166)
 
 ### Changes
 
-**.github/release-notes-template.md** — New release notes template.
+**scripts/vote.sh** — New executable wrapper script around
+`stellar contract invoke ... -- vote`.
 
-- Documents its own placeholders (`__TAG__`, `__SHA256__`, `__REPO__`,
-  `__RUN__`) and states which workflow fields fill them.
-- Structured sections: Version, Build artifact, Verify the artifact, Deploy,
-  Breaking changes, Migration notes, Documentation links, Build provenance.
-- The artifact table names the exact release artifact
-  (`soroban_upgrade_manager.wasm`, matching the crate `soroban_upgrade_manager`
-  built from package `soroban-upgrade-manager`), its build path
-  (`target/wasm32v1-none/release/soroban_upgrade_manager.wasm`), and the
-  `.sha256` sidecar file the workflow already attaches.
-- Verification section reproduces the workflow's digest computation
-  (`sha256sum`) and shows how to rebuild the WASM from the tag.
-- Deploy section carries the canonical
-  `stellar contract deploy --wasm soroban_upgrade_manager.wasm ...` command
-  plus the `initialize` invocation, and links README/walkthrough/
-  storage-layout/choosing-parameters/error-troubleshooting docs at the
-  released tag.
-- Breaking-changes and migration-notes sections ship with explicit "None"/
-  "No migration required" text plus commented authoring guidance, so future
-  maintainers fill them in only when needed.
+- Accepts `--manager`, `--source` (CLI key name that signs), `--network`
+  (default `testnet`), `--voter`, `--proposal-id`, and `--approve true|false`,
+  plus `--opt=value` forms and `-h/--help`.
+- Validates required options, rejects non-boolean `--approve` values and
+  non-numeric proposal IDs before invoking the CLI.
+- Checks that the `stellar` binary is installed.
+- Invokes the contract exactly as documented in README.md Usage section 3:
+  `vote --voter <ADDR> --proposal_id <ID> --approve <BOOL>`.
+- Prints a success line, or the CLI error output followed by a human-readable
+  hint for known contract errors (`ProposalNotFound`, `VotingClosed`,
+  `VotingPeriodEnded`/`VotingStillActive`, `AlreadyVoted`, `HasDelegated`,
+  `NotInitialized`).
 
-**.github/workflows/release.yml** — Release body now renders from the template.
+**Why:** Voting requires the caller to sign with the voter's key and pass the
+exact argument names expected by `vote(voter, proposal_id, approve)`. The raw
+invoke command is long and easy to get wrong (wrong flag name, missing
+`--source`, `--approve` given as `yes`). The wrapper centralizes the correct
+invocation, validates inputs up front, and turns contract error codes into
+plain-language hints so a voter can self-diagnose failures such as double
+voting or voting after the window closed.
 
-- New step "Render release notes from template" runs after the SHA-256 step
-  and substitutes `GITHUB_REF_NAME`, `steps.sha.outputs.sha256`,
-  `GITHUB_REPOSITORY`, and the run URL into
-  `.github/release-notes-template.md`, writing `release-notes.md`.
-- The `softprops/action-gh-release@v2` step replaces its inline `body:` with
-  `body_path: release-notes.md`; `generate_release_notes: true` is retained so
-  GitHub's automated change listing is appended after the structured body,
-  and the `files:` list is unchanged.
+**BREAKING:** None. New script only; no existing scripts or contract sources
+were modified.
 
-**Why:** The release workflow previously rendered a short inline body
-duplicating artifact/SHA/deploy text inside YAML, with no sections for
-breaking changes, migration steps, or doc links — the information operators
-need when deciding whether and how to redeploy. The workflow also hard-coded
-the upstream repository URL in the README link, which breaks on forks. Moving
-the body into a reviewed template file makes release notes diffable in PRs,
-keeps a single source of truth for artifact paths and the deploy command, and
-lets the workflow fill in tag/SHA/repo/run provenance mechanically.
+**Test results:** `bash scripts/vote.sh --help` prints usage and exits 0;
+missing/invalid options (`--proposal-id x`, `--approve maybe`, absent
+required flags) exit non-zero with an ERROR line; `stellar`-missing path
+exits non-zero with the install hint; `bash -n scripts/vote.sh` clean;
+`shellcheck scripts/vote.sh` clean. No Rust files were
+touched. For the record, on this branch `cargo fmt --all -- --check` passes,
+while `cargo clippy ... -D warnings` and `cargo test --workspace` fail for
+pre-existing reasons in `contracts/upgrade-manager/src/test.rs` on `main`:
+`proptest` is referenced (test.rs:4400, 4427, 4560) but absent from
+dev-dependencies, a `Config` initializer (test.rs:4415) omits the required
+`proposal_min_interval` field, and two imports (test.rs:4398-4399) are unused.
+Fixing those is out of scope for this PR.
 
-**BREAKING:** None. Release-notes presentation only; the built artifacts,
-their names, and the checksum computation are unchanged.
-
-**Test results:** `bash scripts/check_claims.sh` → "OK: All claims audit
-checks passed."; `.github/workflows/release.yml` parses as valid YAML
-(python yaml.safe_load) and its final step still sets
-`generate_release_notes: true`, the unchanged `files:` list, and
-`body_path: release-notes.md`; rendering the template locally with the same
-sed substitutions used by the workflow (`__TAG__`/`__SHA256__`/`__REPO__`/
-`__RUN__`) leaves zero unresolved placeholders and injects the SHA-256 value
-into the artifact table and verification commands.
-
-Closes #163
+Closes #166

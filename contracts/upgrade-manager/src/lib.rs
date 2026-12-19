@@ -61,6 +61,7 @@ impl UpgradeManager {
     /// - `timelock_delay`         — Ledgers between finalization and earliest execution. Must be >= 1.
     /// - `quorum`                 — Minimum total votes (YES+NO) required for a proposal to pass. Must be >= 1.
     /// - `approval_threshold_pct` — Percentage of YES/(YES+NO) votes required (1–100).
+    /// - `proposal_min_interval`  — Minimum ledgers between successive proposals from the same address. 0 disables the rate limit.
     ///
     /// # Errors
     /// - `AlreadyInitialized`  — contract storage already contains a Config entry.
@@ -72,6 +73,7 @@ impl UpgradeManager {
         timelock_delay: u32,
         quorum: u32,
         approval_threshold_pct: u32,
+        proposal_min_interval: u32,
     ) -> Result<(), Error> {
         // Prevent front-running: the intended admin must sign.
         admin.require_auth();
@@ -85,6 +87,7 @@ impl UpgradeManager {
             timelock_delay,
             quorum,
             approval_threshold_pct,
+            proposal_min_interval,
         };
         validate_config(&config)?;
 
@@ -119,6 +122,7 @@ impl UpgradeManager {
         timelock_delay: u32,
         quorum: u32,
         approval_threshold_pct: u32,
+        proposal_min_interval: u32,
     ) -> Result<(), Error> {
         require_admin(&env, &caller)?;
 
@@ -127,6 +131,7 @@ impl UpgradeManager {
             timelock_delay,
             quorum,
             approval_threshold_pct,
+            proposal_min_interval,
         };
         validate_config(&config)?;
 
@@ -271,6 +276,28 @@ impl UpgradeManager {
     /// The proposal status is set to Executed BEFORE invoking the target
     /// (checks-effects-interactions pattern). If the target call fails, the
     /// entire transaction reverts, keeping the proposal Queued.
+    ///
+    /// ## Cross-contract call failure handling
+    ///
+    /// When `invoke_upgrade` calls the target's `upgrade()` function and that
+    /// call fails (e.g., the target has no `upgrade()` function, the target
+    /// panics, or the target's auth check rejects the call), the host raises a
+    /// `HostError`. This is NOT one of the manager's `Error` variants.
+    ///
+    /// **Why no `UpgradeFailed` error variant exists:** Soroban's
+    /// `env.invoke_contract` does not return a `Result` — it either succeeds or
+    /// aborts the entire transaction with a host-level `HostError`. There is no
+    /// in-contract mechanism to catch a `HostError` and convert it to a contract
+    /// `Error` code. Adding an `UpgradeFailed` variant would therefore be
+    /// misleading: the error can never actually be returned by this function.
+    ///
+    /// **Observable behavior when the target call fails:**
+    /// - `try_execute()` returns `Err(Err(HostError(...)))` (a host error, not
+    ///   `Err(Ok(Error::...))` which would be a contract error).
+    /// - Because the entire transaction reverts, the `Executed` status write is
+    ///   undone and the proposal remains `Queued`. The caller can retry after
+    ///   investigating why the target's `upgrade()` failed.
+    /// - This behavior is verified by `test_failed_upgrade_leaves_proposal_queued`.
     ///
     /// # Errors
     /// - `ProposalNotFound`   — unknown proposal ID.

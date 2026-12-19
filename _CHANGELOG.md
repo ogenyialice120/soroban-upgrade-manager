@@ -925,3 +925,45 @@ were modified.
 `cargo clippy --workspace --all-targets -- -D warnings` OK;
 `cargo test --workspace` → 102 passed, 0 failed
 (includes the new `test_storage_migrates_old_key_to_new_key_on_upgrade`).
+
+---
+
+## 2026-11-10 — docs/dos-analysis-199
+
+### Changes
+
+**docs/dos-analysis.md** (new file)
+
+Denial-of-service and spam analysis covering proposal flooding, vote flooding,
+and admin centralisation risk.
+
+Key findings and test-env measurements:
+
+- **No spam protection exists.** `create_proposal` requires no deposit, no
+  token balance, and no cooldown. Any address can create proposals at will.
+- **Proposal entry size (test-env estimate):** ~200–600 bytes per entry
+  (varies with title/description length). Worst case with 128-byte title and
+  256-byte description is ~596 bytes.
+- **Vote entry size (test-env estimate):** ~52 bytes per entry (key + boolean).
+- **Proposal ID limit:** `u64::MAX` (effectively unbounded; no practical risk).
+- **Storage at scale (test-env numbers, not production costs):**
+  - 1,000 proposals ≈ 600 KB
+  - 1,000,000 proposals ≈ 600 MB
+  - 1,000,000 votes ≈ 52 MB
+- All numbers are labeled "test-env numbers" and not production fee estimates.
+- Suggested mitigations: proposal deposit, rate limit per address, automatic
+  proposal expiry. None are implemented; all are cross-referenced as possible
+  future enhancements.
+- Cross-reference to `docs/ttl-risk-analysis.md` for the interaction between
+  spam and the 150-day TTL window.
+
+**Why:** Issue #199 requested a DoS analysis with measured storage costs. This
+analysis quantifies the per-entry cost and total storage projections using
+XDR-encoding rules, clearly labeled as test-environment estimates.
+
+**BREAKING:** None. New documentation file only; no contract source was changed.
+
+**Test results:** `bash scripts/check_claims.sh` → OK (no new VERIFIED rows
+added).
+
+Closes #199

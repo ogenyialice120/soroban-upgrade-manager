@@ -64,8 +64,11 @@ impl UpgradeManager {
     /// - `proposal_min_interval`  — Minimum ledgers between successive proposals from the same address. 0 disables the rate limit.
     ///
     /// # Errors
-    /// - `AlreadyInitialized`  — contract storage already contains a Config entry.
-    /// - `InvalidVotingPeriod`, `InvalidTimelockDelay`, `InvalidQuorum`, `InvalidThreshold` — bad config values.
+    /// - `AlreadyInitialized`   — contract storage already contains a Config entry.
+    /// - `InvalidVotingPeriod`  — `voting_period` is 0.
+    /// - `InvalidTimelockDelay` — `timelock_delay` is 0.
+    /// - `InvalidQuorum`        — `quorum` is 0.
+    /// - `InvalidThreshold`     — `approval_threshold_pct` is 0 or > 100.
     pub fn initialize(
         env: Env,
         admin: Address,
@@ -112,9 +115,12 @@ impl UpgradeManager {
     /// snapshots the config rules at creation time.
     ///
     /// # Errors
-    /// - `NotInitialized` — contract is not yet initialised.
-    /// - `Unauthorized`   — caller is not the admin.
-    /// - Validation errors for bad config values (same as `initialize`).
+    /// - `NotInitialized`      — contract is not yet initialised.
+    /// - `Unauthorized`        — caller is not the admin.
+    /// - `InvalidVotingPeriod` — `voting_period` is 0.
+    /// - `InvalidTimelockDelay` — `timelock_delay` is 0.
+    /// - `InvalidQuorum`       — `quorum` is 0.
+    /// - `InvalidThreshold`    — `approval_threshold_pct` is 0 or > 100.
     pub fn update_config(
         env: Env,
         caller: Address,
@@ -174,12 +180,14 @@ impl UpgradeManager {
     /// The new proposal ID (starts at 0, increments by 1).
     ///
     /// # Errors
-    /// - `NotInitialized`    — contract is not yet initialised.
-    /// - `EmptyTitle`        — title is empty.
-    /// - `TitleTooLong`      — title exceeds 128 bytes.
-    /// - `EmptyDescription`  — description is empty.
-    /// - `DescriptionTooLong` — description exceeds 256 bytes.
-    /// - `Overflow`          — ledger arithmetic overflow.
+    /// - `NotInitialized`           — contract is not yet initialised.
+    /// - `EmptyTitle`               — title is empty.
+    /// - `TitleTooLong`             — title exceeds 128 bytes.
+    /// - `EmptyDescription`         — description is empty.
+    /// - `DescriptionTooLong`       — description exceeds 256 bytes.
+    /// - `ProposalRateLimitExceeded` — proposer submitted a proposal too recently
+    ///                                 (within `proposal_min_interval` ledgers of their last proposal).
+    /// - `Overflow`                 — ledger arithmetic overflow.
     pub fn propose_upgrade(
         env: Env,
         proposer: Address,
@@ -359,7 +367,9 @@ impl UpgradeManager {
     /// - `limit`  — Maximum number of proposals to return (capped at 50).
     ///
     /// # Errors
-    /// - `NotInitialized` — contract has not been initialised.
+    /// - `ProposalNotFound` — a proposal ID in the requested range does not exist in storage.
+    ///   This can happen if proposals were stored with non-contiguous IDs (should not occur
+    ///   in normal operation, but is surfaced rather than silently skipped).
     pub fn get_proposals(env: Env, offset: u64, limit: u32) -> Result<Vec<Proposal>, Error> {
         let count = env
             .storage()

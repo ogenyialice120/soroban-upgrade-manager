@@ -752,3 +752,33 @@ Every step matches `.github/workflows/release.yml` exactly: toolchain `1.88.0`, 
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+
+---
+
+## 2026-10-28 — refactor/reduce-test-setup-duplication-220
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+
+- Extracted `setup_with_proposal()` helper: calls `setup()` then creates one Active proposal, returning `(env, admin, cid, client, proposal_id)`.
+- Extracted `setup_with_queued_proposal()` helper: calls `setup_with_proposal()`, casts 3 YES votes, advances past the voting period, and calls `finalize()`, returning `(env, admin, cid, client, proposal_id)`.
+- Refactored the following tests to use these helpers instead of repeating inline setup:
+  - `test_vote_yes_no`, `test_double_vote_fails`, `test_vote_after_voting_period_ends_fails`
+  - `test_finalize_before_voting_ends_fails`, `test_finalize_already_queued_fails`
+  - `test_cancel_by_admin`, `test_cancel_queued_proposal`, `test_cancel_by_non_admin_fails`, `test_cancel_already_cancelled_fails`
+  - `test_execute_fails_on_active_proposal`, `test_execute_fails_before_timelock`, `test_execute_one_ledger_before_executable_at_fails`
+  - `test_time_until_executable`
+  - `test_event_proposal_created`, `test_event_vote_cast`, `test_event_finalized`, `test_event_cancelled`
+  - `test_execute_fails_on_active_proposal_compat`, `test_execute_fails_before_timelock_compat`
+
+**Why:** Many tests repeated the same 8–15 line block to propose, vote, and finalize a proposal. Extracting the two helpers removes this duplication, makes each test's intent clearer, and reduces the risk of copy-paste errors in future tests.
+
+**BREAKING:** None. Only `test.rs` changed; contract source is unmodified.
+
+**Test results:**
+- `cargo fmt --all -- --check` → clean
+- `cargo clippy --workspace --all-targets -- -D warnings` → clean
+- `cargo test --workspace` → 84 passed, 0 failed
+
+Closes #220

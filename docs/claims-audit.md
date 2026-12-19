@@ -147,3 +147,21 @@ that implements it and the test that verifies it.
 | R12 | "Rust 1.74+" in CONTRIBUTING | Old CONTRIBUTING | Part C will determine the real minimum; 1.74 is unverified | REWORDED to "Latest stable" |
 | R13 | Clone URL was `https://github.com` | Old CONTRIBUTING | Incomplete URL | REWORDED to full repo URL |
 | R14 | "Open an Issue using the bug template" | Old CONTRIBUTING | No bug template exists in repo | REWORDED to "Open a GitHub Issue" |
+
+---
+
+## Design Decisions
+
+### Storage Key Prefix (#223)
+
+**Issue:** Should `DataKey` variants be prefixed (e.g., `UpgradeManagerAdmin`) to guard against storage key collisions?
+
+**Decision:** No prefix is needed. Reasoning:
+
+1. **Per-contract storage isolation.** Every Soroban contract has completely isolated storage scoped to its own contract address. Instance storage is keyed by contract address at the host level; persistent storage entries are stored with a composite key of `(contract_address, serialized_key)`. No two contracts share storage regardless of what `DataKey` values they use.
+
+2. **Discriminant-based serialization.** `#[contracttype]` serializes each enum variant with a unique integer discriminant. `Admin` → discriminant 0, `Config` → 1, `Proposal(id)` → 2, etc. The host uses the full serialized value as the lookup key, so no two variants of `DataKey` can collide with each other.
+
+3. **No shared storage paths.** The `env.as_contract()` pattern can technically read another contract's storage, but this is only callable in test environments and does not represent a production risk. In production, each contract's storage is inaccessible to other contracts.
+
+**Conclusion:** The existing `DataKey` variants are correct and unambiguous. Adding a namespace prefix would be redundant and would increase key size without adding safety. The reasoning is documented in a doc comment on `DataKey` in `contracts/upgrade-manager/src/types.rs`.

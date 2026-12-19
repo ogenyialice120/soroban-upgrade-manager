@@ -752,3 +752,27 @@ Every step matches `.github/workflows/release.yml` exactly: toolchain `1.88.0`, 
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+
+---
+
+## 2026-10-28 — docs/storage-key-prefix-evaluation-223
+
+### Changes
+
+**contracts/upgrade-manager/src/types.rs**
+- Added a doc comment on `DataKey` explaining why no namespace prefix is needed. The comment covers: per-contract storage isolation in Soroban (storage is keyed by contract address at the host level), `#[contracttype]` discriminant-based serialization (each variant gets a unique integer discriminant, preventing intra-contract collisions), and the conclusion that adding a prefix would be redundant.
+
+**docs/claims-audit.md**
+- Added a "Design Decisions" section documenting the storage key prefix evaluation (issue #223): decision, three-point rationale, and conclusion.
+
+**Why:** Issue #223 asked whether adding a namespace prefix to `DataKey` variants (e.g., `UpgradeManagerAdmin`) would add defense-in-depth. After evaluation: Soroban's per-contract storage isolation and `#[contracttype]` discriminant serialization make collisions impossible. No prefix is needed. The reasoning is now documented so future contributors understand why no prefix was added.
+
+**BREAKING:** None. No runtime behavior changes; the doc comment and audit entry are documentation only.
+
+**Test results:**
+- `cargo fmt --all -- --check` → clean
+- `cargo clippy --workspace --all-targets -- -D warnings` → clean
+- `cargo test --workspace` → 84 passed, 0 failed
+- `bash scripts/check_claims.sh` → OK
+
+Closes #223

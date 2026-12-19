@@ -138,6 +138,38 @@ pub struct Proposal {
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
+//
+// Naming convention
+// -----------------
+// Error variants follow one of three patterns:
+//
+//   1. State errors — the proposal is in the wrong lifecycle state for the
+//      requested operation. Named after the state check that failed:
+//        VotingClosed     (code 4)  — proposal status is not Active
+//        NotQueued        (code 6)  — proposal status is not Queued
+//        ProposalFinalized(code 13) — proposal is in a terminal state
+//
+//   2. Timing errors — the proposal IS in the right state but the ledger
+//      sequence is outside the allowed window. Named after the time constraint
+//      that was violated:
+//        VotingPeriodEnded (code 16) — cast_vote called after voting_ends_at
+//        VotingStillActive (code 17) — finalize called before voting_ends_at
+//        TimelockNotExpired(code 7)  — execute called before executable_at
+//
+//      VotingClosed and VotingPeriodEnded appear similar but test different
+//      conditions. VotingClosed means the proposal left Active status (it was
+//      finalized, cancelled, or defeated). VotingPeriodEnded means the proposal
+//      is still Active but the time window for votes has passed. Both are
+//      checked inside cast_vote; the state check runs first.
+//
+//   3. Input/config errors — a parameter value was invalid. Named with
+//      the prefix Not, Already, Empty, TooLong, Invalid, or Cannot:
+//        AlreadyInitialized, AlreadyVoted, NotInitialized, NotDelegating,
+//        EmptyTitle, EmptyDescription, TitleTooLong, DescriptionTooLong,
+//        InvalidThreshold, InvalidTimelockDelay, InvalidQuorum,
+//        InvalidVotingPeriod, Overflow, Unauthorized, ProposalNotFound,
+//        ProposalDefeated, HasDelegated, CannotDelegateToSelf,
+//        ProposalRateLimitExceeded.
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -150,6 +182,8 @@ pub enum Error {
     /// The requested proposal does not exist.
     ProposalNotFound = 3,
     /// Proposal is not in the Active state; voting is closed.
+    /// Distinct from `VotingPeriodEnded`: this checks proposal *status*,
+    /// not the ledger time window.
     VotingClosed = 4,
     /// This address has already voted on the proposal.
     AlreadyVoted = 5,
@@ -174,9 +208,13 @@ pub enum Error {
     NotInitialized = 14,
     /// Arithmetic overflow in ledger or vote calculation.
     Overflow = 15,
-    /// The voting period for this proposal has ended; no more votes accepted.
+    /// The voting window for this proposal has closed: `ledger.sequence() > voting_ends_at`.
+    /// The proposal is still Active but the time for casting votes has passed.
+    /// Distinct from `VotingClosed`: this checks the ledger *time window*,
+    /// not proposal status.
     VotingPeriodEnded = 16,
-    /// The voting period for this proposal has not ended yet; finalize is not allowed.
+    /// The voting period has not ended yet: `ledger.sequence() <= voting_ends_at`.
+    /// finalize() may only be called after the voting window closes.
     VotingStillActive = 17,
     /// Description must not be empty.
     EmptyDescription = 18,

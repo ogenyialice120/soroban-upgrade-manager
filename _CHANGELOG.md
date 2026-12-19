@@ -752,3 +752,27 @@ Every step matches `.github/workflows/release.yml` exactly: toolchain `1.88.0`, 
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
+
+---
+
+## 2026-10-28 — test/interleaved-proposals-config-snapshots-53
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_interleaved_proposals_different_config_snapshots`: creates proposal A under config Q=3, T=51, VP=100, TL=17280; updates config to Q=1, T=66, VP=50, TL=100; creates proposal B under the new config; casts 3 YES votes on A and 1 YES on B; advances the ledger 101 steps (past both voting periods); finalizes both proposals and asserts each is Queued under its own snapshot. Also asserts A.snap_quorum == 3 and B.snap_quorum == 1 on the same live ledger before and after finalization.
+
+**docs/claims-audit.md**
+- Added claim #45: "Two proposals created under different configs are each evaluated under their own snapshotted rules, even when they coexist on the same ledger" — VERIFIED by `test_interleaved_proposals_different_config_snapshots`.
+
+**Why:** Issue #53 noted that the existing `test_config_snapshot_isolation` only covers a single proposal created before a config change, but does not verify that two simultaneous proposals under different configs are each evaluated correctly. The new test proves that `create_proposal`'s config snapshot mechanism works correctly when two proposals with different snapshots coexist on the same ledger.
+
+**BREAKING:** None. Only `test.rs` and documentation changed; contract source is unmodified.
+
+**Test results:**
+- `cargo fmt --all -- --check` → clean
+- `cargo clippy --workspace --all-targets -- -D warnings` → clean
+- `cargo test --workspace` → 85 passed, 0 failed (1 new test added)
+- `bash scripts/check_claims.sh` → OK
+
+Closes #53

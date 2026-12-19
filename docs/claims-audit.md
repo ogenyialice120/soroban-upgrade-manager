@@ -147,3 +147,11 @@ that implements it and the test that verifies it.
 | R12 | "Rust 1.74+" in CONTRIBUTING | Old CONTRIBUTING | Part C will determine the real minimum; 1.74 is unverified | REWORDED to "Latest stable" |
 | R13 | Clone URL was `https://github.com` | Old CONTRIBUTING | Incomplete URL | REWORDED to full repo URL |
 | R14 | "Open an Issue using the bug template" | Old CONTRIBUTING | No bug template exists in repo | REWORDED to "Open a GitHub Issue" |
+
+---
+
+## Additional Behavioral Claims
+
+| # | Claim | Source section | Implementing function | Test name | Status |
+|---|-------|--------------|----------------------|-----------|--------|
+| 45 | Two proposals created under different configs are each evaluated under their own snapshotted rules, even when they coexist on the same ledger | Config snapshot isolation | `create_proposal` copies snap_* at creation time | `test_interleaved_proposals_different_config_snapshots` | VERIFIED |

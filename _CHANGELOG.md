@@ -1249,43 +1249,48 @@ Closes #51
 
 **Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
 
-## 2026-12-19 — scripts/execute-wrapper-168 (Issue #168)
+## 2026-12-19 — scripts/vote-wrapper-166 (Issue #166)
 
 ### Changes
 
-**scripts/execute.sh** — New executable wrapper script around
-`stellar contract invoke ... -- execute`.
+**scripts/vote.sh** — New executable wrapper script around
+`stellar contract invoke ... -- vote`.
 
-- Accepts `--manager`, `--network` (default `testnet`), and `--proposal-id`,
+- Accepts `--manager`, `--source` (CLI key name that signs), `--network`
+  (default `testnet`), `--voter`, `--proposal-id`, and `--approve true|false`,
   plus `--opt=value` forms and `-h/--help`.
-- Deliberately takes no `--source` option: `execute(proposal_id)` authenticates
-  no address, so anyone can call it; the script mirrors the README Usage
-  section 5 invoke (`--id <MANAGER> --network <NETWORK> -- execute
-  --proposal_id <ID>`).
-- Validates required options and rejects non-numeric proposal IDs before
-  invoking the CLI.
+- Validates required options, rejects non-boolean `--approve` values and
+  non-numeric proposal IDs before invoking the CLI.
 - Checks that the `stellar` binary is installed.
-- Prints a success line ("proposal executed; the target contract WASM was
-  replaced"), or the CLI error output plus a human-readable hint for known
-  contract errors: `TimelockNotExpired` (wait until `executable_at`),
-  `NotQueued` (finalize first / already terminal), `ProposalNotFound`,
-  `NotInitialized`.
+- Invokes the contract exactly as documented in README.md Usage section 3:
+  `vote --voter <ADDR> --proposal_id <ID> --approve <BOOL>`.
+- Prints a success line, or the CLI error output followed by a human-readable
+  hint for known contract errors (`ProposalNotFound`, `VotingClosed`,
+  `VotingPeriodEnded`/`VotingStillActive`, `AlreadyVoted`, `HasDelegated`,
+  `NotInitialized`).
 
-**Why:** Execution is the final lifecycle step and the raw invoke command
-gives operators no feedback beyond a bare exit status when the timelock has
-not expired or the proposal was never queued. The wrapper standardizes the
-call for the vote/finalize/execute operator runbook and translates the
-contract's error codes into actionable next steps, reducing support noise at
-exactly the moment an upgrade lands.
+**Why:** Voting requires the caller to sign with the voter's key and pass the
+exact argument names expected by `vote(voter, proposal_id, approve)`. The raw
+invoke command is long and easy to get wrong (wrong flag name, missing
+`--source`, `--approve` given as `yes`). The wrapper centralizes the correct
+invocation, validates inputs up front, and turns contract error codes into
+plain-language hints so a voter can self-diagnose failures such as double
+voting or voting after the window closed.
 
 **BREAKING:** None. New script only; no existing scripts or contract sources
 were modified.
 
-**Test results:** `bash scripts/execute.sh --help` prints usage and exits 0;
-missing/invalid options (`--proposal-id abc`, absent `--manager`) exit
-non-zero with an ERROR line; `stellar`-missing path exits non-zero with the
-install hint; `bash -n scripts/execute.sh` clean;
-`shellcheck scripts/execute.sh` clean. No Rust files were touched, so the
-Rust CI checks (fmt, clippy, build, test, wasm build) are unaffected.
+**Test results:** `bash scripts/vote.sh --help` prints usage and exits 0;
+missing/invalid options (`--proposal-id x`, `--approve maybe`, absent
+required flags) exit non-zero with an ERROR line; `stellar`-missing path
+exits non-zero with the install hint; `bash -n scripts/vote.sh` clean;
+`shellcheck scripts/vote.sh` clean. No Rust files were
+touched. For the record, on this branch `cargo fmt --all -- --check` passes,
+while `cargo clippy ... -D warnings` and `cargo test --workspace` fail for
+pre-existing reasons in `contracts/upgrade-manager/src/test.rs` on `main`:
+`proptest` is referenced (test.rs:4400, 4427, 4560) but absent from
+dev-dependencies, a `Config` initializer (test.rs:4415) omits the required
+`proposal_min_interval` field, and two imports (test.rs:4398-4399) are unused.
+Fixing those is out of scope for this PR.
 
-Closes #168
+Closes #166

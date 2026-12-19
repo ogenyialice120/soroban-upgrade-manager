@@ -1031,3 +1031,22 @@ Documents the full design for making the admin's power to cancel a `Queued` prop
 **Test results:** N/A — design document only. No contract source or test changes. `bash scripts/check_claims.sh` → OK.
 
 Closes #112
+
+## 2025-01-23 — docs/check-claims-security-208 (Issue #208)
+
+### Changes
+
+**docs/check-claims-explanation.md** — Added "Security perspective" section.
+
+- States explicitly that a passing `check_claims.sh` does not prove the contract is secure.
+- Explains the gap: name existence ≠ behavioral correctness.
+- Lists the security-critical claims (auth, checks-effects-interactions, overflow, TTL) that require manual test-assertion review.
+- Recommends a three-step verification sequence: `check_claims.sh` → `cargo test` → manual review.
+
+**Why:** The script's limitation (name-existence check only) has security implications that were not documented. A contributor or auditor could mistake a passing script run for a security guarantee.
+
+**BREAKING:** None. Documentation change only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #208

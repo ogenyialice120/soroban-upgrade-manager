@@ -1,0 +1,50 @@
+# .github/dependabot.yml
+#
+# Dependabot configuration for the soroban-upgrade-manager workspace.
+#
+# The workspace root (/) covers all crates listed in Cargo.toml:
+#   - contracts/upgrade-manager
+#   - contracts/example-target
+#   - contracts/counter-target
+#   - contracts/bad-target
+#   - contracts/admin-target
+#   - contracts/migration-target
+#
+# soroban-sdk updates are grouped so that all soroban-* crates are bumped
+# in a single PR rather than one PR per crate.
+#
+# GitHub Actions workflows are also checked weekly so that action versions
+# (e.g. actions/checkout, dtolnay/rust-toolchain) stay current.
+
+version: 2
+
+updates:
+  # -------------------------------------------------------------------------
+  # Rust / Cargo — workspace root covers all workspace members
+  # -------------------------------------------------------------------------
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: UTC
+    groups:
+      soroban:
+        # Group all soroban-* crate updates into one PR so the SDK and any
+        # companion crates are always bumped together.
+        patterns:
+          - "soroban-*"
+    open-pull-requests-limit: 10
+
+  # -------------------------------------------------------------------------
+  # GitHub Actions — keep workflow action versions current
+  # -------------------------------------------------------------------------
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: UTC
+    open-pull-requests-limit: 10

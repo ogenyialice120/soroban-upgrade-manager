@@ -99,8 +99,8 @@ that implements it and the test that verifies it.
 | 3 | `propose_upgrade` snapshots governance rules at creation time | lib.rs `propose_upgrade` doc | `create_proposal` copies snap_* fields | `test_config_snapshot_isolation` | VERIFIED |
 | 4 | `vote` is only allowed while `ledger.sequence() <= voting_ends_at` | lib.rs `vote` doc | `cast_vote` checks `voting_ends_at` | `test_vote_at_voting_ends_at_succeeds`, `test_vote_after_voting_period_ends_fails` | VERIFIED |
 | 5 | `finalize` sets `executable_at = current_ledger + snap_timelock_delay` on pass | lib.rs `finalize` doc | `finalize_voting` | `test_time_until_executable` | VERIFIED |
-| 6 | `execute` sets status to Executed BEFORE invoking target (checks-effects-interactions) | lib.rs `execute` doc | `execute` sets `Executed` then calls `invoke_upgrade` | `test_failed_upgrade_leaves_proposal_queued` | VERIFIED |
-| 7 | If target call fails, entire transaction reverts, proposal remains Queued | lib.rs `execute` doc | `execute` — revert undoes `Executed` write | `test_failed_upgrade_leaves_proposal_queued` | VERIFIED |
+| 6 | `execute` sets status to Executed BEFORE invoking target (checks-effects-interactions) | lib.rs `execute` doc | `execute` sets `Executed` then calls `invoke_upgrade` | `test_failed_upgrade_leaves_proposal_queued`, `test_execute_reentrancy_protection` | VERIFIED |
+| 7 | If target call fails, entire transaction reverts, proposal remains Queued | lib.rs `execute` doc | `execute` — revert undoes `Executed` write | `test_failed_upgrade_leaves_proposal_queued`, `test_execute_reentrancy_protection` | VERIFIED |
 | 8 | `cancel` returns `ProposalFinalized` for Executed, Cancelled, or Defeated | lib.rs `cancel` doc | `cancel_proposal` | `test_cancel_executed_proposal_fails`, `test_cancel_already_cancelled_fails`, `test_cancel_defeated_proposal_fails` | VERIFIED |
 | 9 | `time_until_executable` returns 0 if not Queued or already executable | lib.rs `time_until_executable` doc | `ledgers_until_executable` | `test_time_until_executable` | VERIFIED |
 | 10 | `load_config` returns `NotInitialized` if not initialised | governance.rs `load_config` doc | `load_config` returns `Error::NotInitialized` | `test_get_config_not_initialized_fails` | VERIFIED |
@@ -148,10 +148,18 @@ that implements it and the test that verifies it.
 | R13 | Clone URL was `https://github.com` | Old CONTRIBUTING | Incomplete URL | REWORDED to full repo URL |
 | R14 | "Open an Issue using the bug template" | Old CONTRIBUTING | No bug template exists in repo | REWORDED to "Open a GitHub Issue" |
 
----
+### Cross-contract Call Failure Handling (#222)
 
-## Additional Behavioral Claims
+**Issue:** Should an `UpgradeFailed` error variant be added to `Error` so callers receive a specific error code when the target's `upgrade()` call fails?
 
-| # | Claim | Source section | Implementing function | Test name | Status |
-|---|-------|--------------|----------------------|-----------|--------|
-| 45 | Two proposals created under different configs are each evaluated under their own snapshotted rules, even when they coexist on the same ledger | Config snapshot isolation | `create_proposal` copies snap_* at creation time | `test_interleaved_proposals_different_config_snapshots` | VERIFIED |
+**Decision:** No `UpgradeFailed` variant is added. Reasoning:
+
+1. **`invoke_contract` does not return a `Result`.** Soroban's `env.invoke_contract::<()>()` either succeeds or raises a host-level `HostError` that immediately aborts the transaction. There is no in-contract mechanism to catch a `HostError` and convert it to a contract `Error` code. An `UpgradeFailed` variant could never actually be returned by `execute()`.
+
+2. **Transaction revert provides the safety guarantee.** Because a failed cross-contract call aborts the entire transaction, all state changes (including the `proposal.status = Executed` write) are reverted atomically. The proposal remains `Queued` and callers can inspect the host error, fix the target contract, and retry.
+
+3. **Observable behavior is already tested.** `test_failed_upgrade_leaves_proposal_queued` verifies that `try_execute()` returns `Err(Err(_))` (a host error, not a contract error) and that the proposal remains `Queued` after the failed call.
+
+**Documentation added:**
+- Extended doc comment on `execute()` in `lib.rs` to explain the failure model, why `UpgradeFailed` cannot be added, and what callers observe.
+- Extended doc comment on `invoke_upgrade()` in `governance.rs` to describe the `HostError` abort behavior and reference the test.

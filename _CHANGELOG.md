@@ -813,3 +813,48 @@ every term back to the code where it is enforced.
 **BREAKING:** None. New documentation file only; no contract source changes.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+## 2026-12-19 — docs/reentrancy-analysis-196 (Issue #196)
+
+### Changes
+
+**docs/reentrancy-analysis.md** — New file. Security analysis of the reentrancy
+surface around `execute()`.
+
+Covers:
+
+- The vector itself: `invoke_upgrade` runs target-controlled code
+  (`target.upgrade(new_wasm_hash)`) synchronously inside the manager's
+  transaction, so a hostile target may call back into the manager mid-execute.
+- The contract-level defense: `execute()` writes
+  `proposal.status = Executed` + `save_proposal` (+ `emit_executed`) **before**
+  the cross-contract call, so a re-entrant `execute()` re-reads `Executed` and
+  `assert_timelock_passed` returns `NotQueued`; cross-referenced to
+  `docs/checks-effects-interactions.md`.
+- Host-side context (single-threaded execution; all-or-nothing transaction
+  atomicity that reverts nested writes if `upgrade()` fails).
+- A function-by-function walkthrough of what the target can reach during the
+  window: admin-gated calls (`cancel`, `update_config`, `transfer_admin`) fail
+  `require_admin`'s address-equality check with `Unauthorized` — including the
+  precise residual assumption that a target contract that is itself the admin
+  keeps its admin powers; signer-scoped calls (`propose_upgrade`, `vote`,
+  `delegate`) succeed for the target's own address but are permissionless for
+  every address anyway and cannot accelerate an upgrade; `finalize` and getters
+  are auth-free by design and state-machine-checked.
+- A summary table mapping each re-entrant call to its outcome and reason,
+  anchored to `test_double_execute_fails` and
+  `test_failed_upgrade_leaves_proposal_queued`.
+
+**Why:** The checks-effects-interactions ordering inside `execute()` is the
+contract's principal defense-in-depth against reentrancy from the upgraded
+target, but it was documented only as a pattern, never as an attack analysis.
+An auditor had no written answer to "what can a malicious target do while
+`execute()` is in flight?", and the subtle point — that contract-address
+`require_auth` can pass during reentrancy while the admin address-equality
+check is what actually blocks admin actions — was undocumented.
+
+**BREAKING:** None. New documentation file only; no contract source changes.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. No Rust toolchain exists
+in this workspace container (`cargo`/`rustc` not found), so the cargo gates were
+not run; this change touches no Rust source, so they are unaffected by it.

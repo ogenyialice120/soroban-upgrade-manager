@@ -11,6 +11,11 @@
 //!   (the host variant) intentionally does not implement `PartialEq`.
 //! - `try_get_config` / `try_get_admin` tests use `is_err()` because `Config`
 //!   does not implement `PartialEq` (it uses `#[contracttype]` without `#[derive]`).
+//! - `reentrant_target_contract` — helper for `test_execute_reentrancy_protection`.
+//!   Its `upgrade()` stores the manager address and proposal ID at construction
+//!   time and attempts to re-enter `manager.execute(proposal_id)` from inside
+//!   `upgrade()`. Because `execute()` sets `status = Executed` before the
+//!   cross-contract call, the reentrant call finds `NotQueued` and fails.
 
 // -----------------------------------------------------------------------
 // Helper sub-contracts — each in its own module to avoid symbol collisions

@@ -981,6 +981,30 @@ Closes #66
 
 ---
 
+## 2025-01-23 — docs/dependency-policy-205 (Issue #205)
+
+### Changes
+
+**docs/dependency-policy.md** — New file. Dependency review policy.
+
+Documents:
+- Criteria for adding new dependencies (actively maintained, no known CVEs, minimal transitive deps, MIT/Apache-2.0 license).
+- Review process: maintainer reviews all dependency additions in PRs; new deps must be justified in the PR description.
+- How to check: `cargo audit` for known CVEs, crates.io for maintenance signals.
+- References the cargo-deny/cargo-audit CI tracking issue.
+
+Notes that `soroban-sdk` (the only runtime dependency, maintained by Stellar) meets all criteria. Dev-only dependencies are held to the same standard.
+
+**Why:** No dependency review policy existed. Without one, contributors have no guidance on what criteria a new dependency must meet before being added.
+
+**BREAKING:** None.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #205
+
+---
+
 ## 2026-11-22 — design/veto-window-112 (Issue #112)
 
 ### Changes

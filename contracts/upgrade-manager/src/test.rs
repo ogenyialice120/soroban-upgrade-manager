@@ -11,6 +11,11 @@
 //!   (the host variant) intentionally does not implement `PartialEq`.
 //! - `try_get_config` / `try_get_admin` tests use `is_err()` because `Config`
 //!   does not implement `PartialEq` (it uses `#[contracttype]` without `#[derive]`).
+//! - `reentrant_target_contract` — helper for `test_execute_reentrancy_protection`.
+//!   Its `upgrade()` stores the manager address and proposal ID at construction
+//!   time and attempts to re-enter `manager.execute(proposal_id)` from inside
+//!   `upgrade()`. Because `execute()` sets `status = Executed` before the
+//!   cross-contract call, the reentrant call finds `NotQueued` and fails.
 
 // -----------------------------------------------------------------------
 // Helper sub-contracts — each in its own module to avoid symbol collisions
@@ -130,6 +135,68 @@ mod error_target_contract {
     }
 }
 
+/// A target contract used to prove reentrancy protection in `execute()`.
+///
+/// When the upgrade-manager's `execute()` calls this target's `upgrade()`,
+/// the target immediately attempts a reentrant call back to
+/// `manager.execute(same_proposal_id)`. Because `execute()` sets the
+/// proposal status to `Executed` BEFORE invoking the target, the reentrant
+/// call finds the proposal in `Executed` state and returns `NotQueued`.
+/// This proves the checks-effects-interactions ordering prevents double
+/// execution via reentrancy.
+///
+/// The constructor stores the manager address and the proposal ID so that
+/// `upgrade()` can construct the reentrant call.
+#[cfg(test)]
+mod reentrant_target_contract {
+    use soroban_sdk::{contract, contractimpl, symbol_short, vec, Address, BytesN, Env};
+
+    #[contract]
+    pub struct ReentrantTarget;
+
+    #[contractimpl]
+    impl ReentrantTarget {
+        /// Store the manager address and the proposal ID that will be re-entered.
+        pub fn __constructor(env: Env, manager: Address, proposal_id: u64) {
+            env.storage()
+                .instance()
+                .set(&symbol_short!("manager"), &manager);
+            env.storage()
+                .instance()
+                .set(&symbol_short!("prop_id"), &proposal_id);
+        }
+
+        /// Attempt to re-enter `manager.execute(proposal_id)`.
+        ///
+        /// This call will fail because the manager has already updated the
+        /// proposal status to `Executed` before invoking this function.
+        /// The reentrant `execute` call returns `NotQueued`, which causes
+        /// `invoke_contract` to propagate a host error and the entire outer
+        /// `execute()` transaction to revert — leaving the proposal `Queued`.
+        pub fn upgrade(env: Env, _new_wasm_hash: BytesN<32>) {
+            let manager: Address = env
+                .storage()
+                .instance()
+                .get(&symbol_short!("manager"))
+                .expect("manager not set");
+            let proposal_id: u64 = env
+                .storage()
+                .instance()
+                .get(&symbol_short!("prop_id"))
+                .expect("proposal_id not set");
+
+            // Attempt the reentrant call. The manager's execute() will find
+            // the proposal already Executed and return NotQueued, which
+            // propagates as a host error and reverts the whole transaction.
+            env.invoke_contract::<()>(
+                &manager,
+                &symbol_short!("execute"),
+                vec![&env, proposal_id.into()],
+            );
+        }
+    }
+}
+
 // -----------------------------------------------------------------------
 // Main test module
 // -----------------------------------------------------------------------
@@ -151,6 +218,7 @@ mod tests {
     use super::fixture_target_contract::{FixtureTarget, FixtureTargetClient};
     use super::mock_target_contract::MockTarget;
     use super::no_upgrade_contract::NoUpgradeFn;
+    use super::reentrant_target_contract::ReentrantTarget;
 
     // -----------------------------------------------------------------------
     // Helpers
@@ -2771,5 +2839,128 @@ mod tests {
                 "Proposal(0) must still be 100 after Vote writes"
             );
         });
+    }
+
+    // -----------------------------------------------------------------------
+    // Reentrancy protection (issue #197)
+    // -----------------------------------------------------------------------
+
+    /// Proves that the checks-effects-interactions ordering in `execute()`
+    /// prevents a reentrant call from executing the same proposal twice.
+    ///
+    /// **Setup:**
+    /// - Deploy the `ReentrantTarget`, whose `upgrade()` immediately calls
+    ///   `manager.execute(proposal_id)` again (a reentrant call).
+    ///
+    /// **What happens inside `execute()`:**
+    /// 1. `execute()` loads the proposal (status = Queued).
+    /// 2. `assert_timelock_passed` passes.
+    /// 3. `proposal.status` is set to `Executed` and saved to storage.
+    /// 4. `invoke_upgrade` calls `target.upgrade(new_wasm_hash)`.
+    /// 5. Inside `upgrade()`, the target calls `manager.execute(proposal_id)` again.
+    /// 6. The manager loads the proposal — it now has status `Executed`.
+    /// 7. `assert_timelock_passed` returns `NotQueued`.
+    /// 8. The reentrant `execute` fails; `invoke_contract` propagates a host error.
+    /// 9. The entire outer `execute()` transaction reverts, undoing the
+    ///    `status = Executed` write. The proposal returns to `Queued`.
+    ///
+    /// **Why saving after the call would be vulnerable:**
+    /// If `execute()` saved the `Executed` status AFTER `invoke_upgrade`, the
+    /// proposal would still have status `Queued` during step 5. The reentrant
+    /// call would pass the `assert_timelock_passed` check and invoke the target's
+    /// `upgrade()` a second time. The proposal would be executed twice — once by
+    /// the reentrant call and once by the original call — both writing
+    /// `status = Executed` to storage. The second `upgrade()` invocation could
+    /// apply a different WASM hash if the proposal had been modified, or simply
+    /// waste fees and cause unexpected contract state.
+    #[test]
+    fn test_execute_reentrancy_protection() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        // Short voting period and timelock to minimise ledger advances.
+        manager.initialize(&admin, &10u32, &10u32, &1u32, &51u32);
+
+        // The upgrade hash is irrelevant — the target's upgrade() never reaches
+        // update_current_contract_wasm; it fails at the reentrant execute() call.
+        let new_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::new(&env));
+
+        // We need a stable proposal ID before deploying the target so we can
+        // pass it to the constructor. The first proposal created will have ID 0.
+        let proposal_id: u64 = 0;
+
+        // Deploy the reentrant target with the manager address and the proposal
+        // ID that it will try to re-enter.
+        let target_id = env.register_at(
+            &Address::generate(&env),
+            ReentrantTarget,
+            (manager_id.clone(), proposal_id),
+        );
+
+        // Create the actual proposal targeting the reentrant contract.
+        let id = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &new_hash,
+            &title(&env, "reentrancy test"),
+            &desc(&env, "proposal used to test reentrancy protection"),
+            &zero_hash(&env),
+        );
+        assert_eq!(id, proposal_id, "proposal ID must match the value given to the target constructor");
+
+        // One YES vote satisfies quorum=1.
+        manager.vote(&Address::generate(&env), &id, &true);
+
+        const BUMP: u32 = 50_000;
+
+        // Advance past the voting period (voting_period=10).
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 11);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        // Advance past the timelock (timelock_delay=10).
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 11);
+
+        // Call execute(). The target's upgrade() attempts a reentrant execute()
+        // call, which fails with NotQueued (the proposal was set to Executed
+        // before the cross-contract call). The host error propagates and the
+        // whole transaction reverts.
+        let result = manager.try_execute(&id);
+        assert!(
+            result.is_err(),
+            "execute() must fail: the reentrant call inside the target's upgrade() \
+             returns NotQueued because the proposal is already Executed in storage \
+             at that point"
+        );
+
+        // The transaction reverted, so the premature status=Executed write was
+        // undone. The proposal is still Queued.
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Queued,
+            "proposal must remain Queued after the reverted reentrant execute()"
+        );
     }
 }

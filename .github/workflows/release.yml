@@ -47,6 +47,23 @@ jobs:
           # Write the .sha256 file next to the .wasm and attach it too.
           echo "$SHA256" > "$WASM_FILE.sha256"
 
+      - name: Render release notes from template
+        run: |
+          # Substitute the placeholders documented at the top of
+          # .github/release-notes-template.md into a publish-ready body.
+          TAG="${GITHUB_REF_NAME}"
+          SHA256="${{ steps.sha.outputs.sha256 }}"
+          REPO="${GITHUB_REPOSITORY}"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          sed \
+            -e "s|__TAG__|${TAG}|g" \
+            -e "s|__SHA256__|${SHA256}|g" \
+            -e "s|__REPO__|${REPO}|g" \
+            -e "s|__RUN__|${RUN_URL}|g" \
+            .github/release-notes-template.md > release-notes.md
+          echo "Rendered release-notes.md:"
+          cat release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -54,27 +71,4 @@ jobs:
           files: |
             target/wasm32v1-none/release/soroban_upgrade_manager.wasm
             target/wasm32v1-none/release/soroban_upgrade_manager.wasm.sha256
-          body: |
-            ## Soroban Upgrade Manager — ${{ github.ref_name }}
-
-            ### Build artifact
-
-            - **WASM**: `soroban_upgrade_manager.wasm`
-            - **SHA-256**: `${{ steps.sha.outputs.sha256 }}`
-
-            ### Verification
-
-            ```bash
-            sha256sum soroban_upgrade_manager.wasm
-            # Should match: ${{ steps.sha.outputs.sha256 }}
-            ```
-
-            Deploy with:
-            ```bash
-            stellar contract deploy \
-              --wasm soroban_upgrade_manager.wasm \
-              --source <ADMIN_KEY> \
-              --network <NETWORK>
-            ```
-
-            See [README.md](https://github.com/ogenyialice120/soroban-upgrade-manager/blob/${{ github.ref_name }}/README.md) for full usage instructions.
+          body_path: release-notes.md

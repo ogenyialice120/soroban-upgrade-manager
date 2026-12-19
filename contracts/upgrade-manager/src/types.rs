@@ -4,6 +4,28 @@ use soroban_sdk::{contracterror, contracttype, Address, BytesN};
 // Storage keys
 // ---------------------------------------------------------------------------
 
+/// Storage key enum for the upgrade-manager contract.
+///
+/// ## Why no namespace prefix is needed
+///
+/// Each Soroban contract has completely isolated storage: instance storage is
+/// keyed by contract address at the host level, and persistent storage entries
+/// are likewise scoped per contract. Two different contracts can never read or
+/// write each other's storage entries, regardless of what keys they use.
+///
+/// Within a single contract, `#[contracttype]` serializes each enum variant
+/// with a unique integer discriminant, so `Admin` (discriminant 0), `Config`
+/// (discriminant 1), `Proposal` (discriminant 2), etc., can never collide with
+/// each other. The host uses the full serialized `DataKey` value—including the
+/// discriminant—as the lookup key.
+///
+/// A namespace prefix (e.g., renaming `Admin` → `UpgradeManagerAdmin`) would
+/// add no safety: the per-contract storage isolation already prevents collisions
+/// with other contracts, and the discriminant-based serialization already
+/// prevents collisions between variants within this contract.
+///
+/// **Decision:** No prefix is added. The existing `DataKey` variants are
+/// correct and unambiguous as-is.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
@@ -41,6 +63,22 @@ pub const PERSISTENT_TTL_BUMP: u32 = 2_592_000;
 /// Maximum number of proposals returned by `get_proposals` in a single call.
 /// Limits gas cost of reading multiple proposal entries from storage.
 pub const MAX_PROPOSALS_PAGE_LIMIT: u32 = 50;
+
+/// Maximum allowed byte length for a proposal description.
+/// Descriptions longer than this are rejected with `Error::DescriptionTooLong`.
+pub const MAX_DESCRIPTION_LEN: u32 = 256;
+
+/// Maximum allowed byte length for a proposal title.
+/// Titles longer than this are rejected with `Error::TitleTooLong`.
+pub const MAX_TITLE_LEN: u32 = 128;
+
+/// Maximum valid value for `approval_threshold_pct` (100 = unanimous).
+/// Values above this are rejected with `Error::InvalidThreshold`.
+pub const MAX_THRESHOLD_PCT: u32 = 100;
+
+/// Minimum valid value for `approval_threshold_pct`.
+/// Zero is rejected with `Error::InvalidThreshold`.
+pub const MIN_THRESHOLD_PCT: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -191,8 +229,15 @@ pub enum Error {
     NotQueued = 6,
     /// The timelock period has not yet elapsed.
     TimelockNotExpired = 7,
-    /// Proposal did not reach the required quorum or approval threshold.
-    /// Note: finalize() returns ProposalStatus::Defeated rather than this error.
+    /// Reserved error code — never returned by any contract function.
+    ///
+    /// When a proposal fails finalization (quorum not met or threshold not
+    /// reached), `finalize()` returns `Ok(ProposalStatus::Defeated)` as a
+    /// success value rather than this error.
+    ///
+    /// This variant is kept to hold error code 8 in the on-chain ABI.
+    /// Removing it would renumber all subsequent codes (9–25 → 8–24),
+    /// breaking any off-chain client that checks error codes by integer value.
     ProposalDefeated = 8,
     /// Provided description exceeds the 256-byte limit.
     DescriptionTooLong = 9,

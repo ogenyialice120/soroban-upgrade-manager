@@ -4,5 +4,8 @@ target/
 # Soroban test snapshots (generated, not committed)
 test_snapshots/
 
+# Local environment config (contains private keys — never commit)
+.env
+
 # Local editor specs (not committed)
 .kiro/

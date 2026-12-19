@@ -813,3 +813,49 @@ every term back to the code where it is enforced.
 **BREAKING:** None. New documentation file only; no contract source changes.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+## 2026-12-19 — docs/target-review-checklist-195 (Issue #195)
+
+### Changes
+
+**docs/target-review-checklist.md** — New file. A practical security checklist
+for reviewing a target contract before it is upgraded through the manager.
+
+Six core items, each backed by the matching code pattern in
+`contracts/example-target/src/lib.rs` and by a named test in the suite:
+
+1. `upgrade()` authenticates the stored manager (`manager.require_auth()`
+   before anything else), including the look-alike-bug warning
+   (`caller.require_auth()` is not equivalent) — anchored to
+   `test_real_example_target_upgrade_rejects_non_manager`.
+2. Manager address stored at deploy time via the atomic constructor, with no
+   re-callable `set_manager`/`initialize` path — anchored to
+   `test_real_example_target_deployed_with_contract_manager_without_mock_auths`.
+3. Storage layout compatibility between old and new WASM (keys, value types,
+   storage tiers, defaults), referencing `docs/wasm-compatibility.md` and the
+   example-target's single stable instance key — anchored to
+   `test_real_wasm_upgrade_v1_to_v2_through_manager`.
+4. No reentrancy or extra state changes inside `upgrade()` (no cross-contract
+   calls, no post-swap writes), referencing `docs/reentrancy-analysis.md`.
+5. Constructor is atomic and one-shot; no second initializer exists.
+6. `update_current_contract_wasm` is called last, after auth, using the
+   proposal-supplied hash — anchored to
+   `test_failed_upgrade_leaves_proposal_queued`.
+
+Plus "extra checks worth recording" (stable read-only surface for post-upgrade
+verification, TTL hygiene, auth-free surface audit) and a pass/fail outcome
+paragraph stating that a failing item 1 leaves governance bypassable.
+
+**Why:** The README's security model states that targets must authenticate the
+manager inside `upgrade()`, and `docs/example-target-design.md` explains the
+reference target's design, but no document told an auditor how to *verify* a
+candidate target line by line. The checklist converts the README limitation and
+the reference implementation into an auditable procedure whose items can be
+attached to a proposal for voters to check.
+
+**BREAKING:** None. New documentation file only; no contract source changes.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. All test names cited in
+the checklist exist as `fn <name>` in `contracts/upgrade-manager/src/test.rs`.
+No Rust toolchain exists in this workspace container (`cargo`/`rustc` not
+found); this change touches no Rust source, so the cargo gates are unaffected.

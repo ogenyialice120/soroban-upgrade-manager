@@ -1050,3 +1050,42 @@ Closes #112
 **Test results:** `bash scripts/check_claims.sh` → OK.
 
 Closes #208
+
+## 2025-01-23 — docs/error-naming-consistency-211 (Issue #211)
+
+### Changes
+
+**contracts/upgrade-manager/src/types.rs** — Added naming convention block comment
+above the `Error` enum, documenting three distinct naming patterns:
+
+1. **State errors** — proposal is in the wrong lifecycle state (`VotingClosed`,
+   `NotQueued`, `ProposalFinalized`). Named after the state check that failed.
+2. **Timing errors** — proposal is in the right state but the ledger sequence is
+   outside the allowed window (`VotingPeriodEnded`, `VotingStillActive`,
+   `TimelockNotExpired`). Named after the time constraint violated.
+3. **Input/config errors** — a parameter value was invalid (all remaining variants).
+   Named with the prefix `Not`, `Already`, `Empty`, `TooLong`, `Invalid`, or `Cannot`.
+
+Clarified the inline doc comments for `VotingClosed` (code 4) and
+`VotingPeriodEnded` (code 16) to explicitly note they test different conditions:
+`VotingClosed` checks proposal *status*, `VotingPeriodEnded` checks the ledger
+*time window*.
+
+**docs/error-troubleshooting.md** — Added the missing Code 25
+(`ProposalRateLimitExceeded`) entry and added it to the quick reference table.
+
+**Why:** `VotingClosed` (code 4) and `VotingPeriodEnded` (code 16) have similar
+names and are both checked inside `cast_vote`, but they test completely different
+conditions — one is a state check, the other a time window check. Without a written
+convention, contributors could mistake them for redundant variants or use the wrong
+one. Renaming would change the public error API (a breaking change) without
+improving clarity; documenting the distinction achieves the same goal without a
+breaking change. The missing Code 25 entry in the troubleshooting guide was an
+oversight from when `ProposalRateLimitExceeded` was added.
+
+**BREAKING:** None. Documentation and inline comment changes only; no error codes,
+variant names, or contract logic were changed.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #211

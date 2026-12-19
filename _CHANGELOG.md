@@ -813,3 +813,66 @@ every term back to the code where it is enforced.
 **BREAKING:** None. New documentation file only; no contract source changes.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+## 2026-12-19 — client/update-config-script-193 (Issue #193)
+
+### Changes
+
+**client/node-scripts/update_config.js** — New file. Node.js client script that
+calls the manager's admin-only `update_config(caller, voting_period,
+timelock_delay, quorum, approval_threshold_pct)` entry point with the ADMIN key
+as signer, completing the admin-operation client examples.
+
+Behaviour:
+
+- Accepts all five contract parameters as arguments (contract ID + the four
+  governance parameters), plus `--network testnet|futurenet|mainnet|standalone`,
+  `--rpc-url`/`--passphrase` overrides, and `--yes` for CI.
+- Validates parameters locally against the exact bounds the contract enforces in
+  `validate_config` (voting_period >= 1, timelock_delay >= 1, quorum >= 1,
+  1 <= approval_threshold_pct <= 100), reporting `InvalidVotingPeriod`,
+  `InvalidTimelockDelay`, `InvalidQuorum`, or `InvalidThreshold` by name before
+  any network round-trip.
+- Reads the admin secret from `SOROBAN_ADMIN_SECRET` (alias
+  `ADMIN_SECRET_KEY`) — never from argv, so it stays out of shell history — and
+  derives both the signer and the on-chain `caller` argument from it, so the
+  contract's signature check and admin address-equality check both pass.
+- Prints a full summary (contract, signer, all four parameters, network/RPC)
+  and requires an interactive `yes` confirmation before contacting the network.
+- Simulates the invocation and decodes contract error codes with an embedded
+  error map mirroring `contracts/upgrade-manager/src/types.rs` and
+  `docs/error-troubleshooting.md` (e.g. `Unauthorized`,
+  `InvalidThreshold`), then signs, submits, and polls `getTransaction` until
+  success/failure (90 s deadline, tolerating `NOT_FOUND` while pending).
+
+**client/node-scripts/package.json** — New file. Marks the directory private and
+pins `@stellar/stellar-sdk` `^13.0.0`; adds an `update-config` npm script.
+
+**client/node-scripts/README.md** — New file. Usage, options, credential
+handling, and the four-step behaviour description.
+
+**client/node-scripts/.gitignore** — New file. Ignores `node_modules/`.
+
+**Why:** The repo had CLI (stellar-cli) examples for admin operations in
+`docs/walkthrough.md` but no programmatic TypeScript/JavaScript client
+example for `update_config`, which validates five parameters and returns
+distinct error codes (`InvalidQuorum`, `InvalidThreshold`, …) that clients
+must decode. The script demonstrates the full safe pattern: local validation,
+admin-key signing with the derived `caller` argument, simulation with error
+decoding, explicit confirmation, and submit-plus-poll.
+
+**BREAKING:** None. New client files only; no contract source changes.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. Within
+`client/node-scripts` after `npm install` (`@stellar/stellar-sdk` 13.3.0):
+`node --check update_config.js` passes; local-validation rejections verified
+for quorum 0 (`InvalidQuorum`), threshold 101 and threshold 0
+(`InvalidThreshold`), voting_period 0 (`InvalidVotingPeriod`), timelock_delay 0
+(`InvalidTimelockDelay`); an invalid secret key and a missing secret key are
+rejected cleanly; answering `no` at the prompt aborts offline with exit 0;
+answering `yes` against real Testnet RPC (`https://soroban-testnet.stellar.org`)
+reaches the network and reports the expected `Account not found` for a random
+unfunded admin key. A full submit-and-confirm against a deployed contract was
+not run because no funded admin key or deployed manager instance is available
+in this workspace. No Rust toolchain exists in this container, so the cargo
+gates were not run; this change touches no Rust source.

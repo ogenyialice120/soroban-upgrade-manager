@@ -1,0 +1,13 @@
+{
+  "name": "soroban-upgrade-manager-client-scripts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Node.js client examples for the soroban-upgrade-manager contract.",
+  "license": "MIT",
+  "scripts": {
+    "update-config": "node update_config.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.0.0"
+  }
+}

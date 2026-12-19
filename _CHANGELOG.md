@@ -1007,3 +1007,33 @@ Documents the full design for making the admin's power to cancel a `Queued` prop
 **Test results:** N/A — design document only. No contract source or test changes. `bash scripts/check_claims.sh` → OK.
 
 Closes #112
+
+## 2025-01-23 — docs/dependency-policy-205 (Issue #205)
+
+### Changes
+
+**docs/dependency-policy.md** — New file. Dependency review policy.
+
+Documents:
+- Current runtime dependency (`soroban-sdk 22.0.11`, Stellar, Apache-2.0) and
+  dev dependencies table.
+- Five criteria for adding a new dependency: actively maintained, no known CVEs,
+  minimal transitive deps, MIT/Apache-2.0 license, justified need stated in the
+  PR description.
+- Review process: maintainer approval required; PR must include `cargo audit`
+  output, license confirmation, last release date, and justification.
+- How-to section: `cargo audit` commands, crates.io inspection checklist, and
+  `cargo tree` for transitive dependency review.
+- Note on planned `cargo-deny`/`cargo-audit` CI enforcement (tracked as a future
+  improvement).
+- Version bump and removal procedures.
+
+**Why:** No dependency review policy existed. Without one, contributors have no
+guidance on what criteria a new dependency must meet, who must approve it, or
+what tooling to use before proposing a change.
+
+**BREAKING:** None.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #205

@@ -4,6 +4,28 @@ use soroban_sdk::{contracterror, contracttype, Address, BytesN};
 // Storage keys
 // ---------------------------------------------------------------------------
 
+/// Storage key enum for the upgrade-manager contract.
+///
+/// ## Why no namespace prefix is needed
+///
+/// Each Soroban contract has completely isolated storage: instance storage is
+/// keyed by contract address at the host level, and persistent storage entries
+/// are likewise scoped per contract. Two different contracts can never read or
+/// write each other's storage entries, regardless of what keys they use.
+///
+/// Within a single contract, `#[contracttype]` serializes each enum variant
+/// with a unique integer discriminant, so `Admin` (discriminant 0), `Config`
+/// (discriminant 1), `Proposal` (discriminant 2), etc., can never collide with
+/// each other. The host uses the full serialized `DataKey` value—including the
+/// discriminant—as the lookup key.
+///
+/// A namespace prefix (e.g., renaming `Admin` → `UpgradeManagerAdmin`) would
+/// add no safety: the per-contract storage isolation already prevents collisions
+/// with other contracts, and the discriminant-based serialization already
+/// prevents collisions between variants within this contract.
+///
+/// **Decision:** No prefix is added. The existing `DataKey` variants are
+/// correct and unambiguous as-is.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {

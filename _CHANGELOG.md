@@ -925,3 +925,45 @@ were modified.
 `cargo clippy --workspace --all-targets -- -D warnings` OK;
 `cargo test --workspace` → 102 passed, 0 failed
 (includes the new `test_storage_migrates_old_key_to_new_key_on_upgrade`).
+
+---
+
+## 2026-11-10 — docs/ttl-risk-analysis-201
+
+### Changes
+
+**docs/ttl-risk-analysis.md** (new file)
+
+TTL expiry risk analysis covering all seven `DataKey` variants.
+
+Key findings:
+
+- Instance storage entries (`Config`, `Admin`, `ProposalCount`) are refreshed
+  on every state-changing call. Risk is very low.
+- `DataKey::Proposal(id)` is bumped on both reads and writes via `load_proposal`
+  and `save_proposal`. Risk is low.
+- **`DataKey::Vote(id, voter)` has elevated risk.** It is written once and never
+  refreshed on subsequent reads: `has_voted` calls `env.storage().persistent().has()`
+  which does NOT extend TTL. If a Vote entry expires (after ~150 days of
+  inactivity), `has_voted` returns `false`, allowing the same voter to vote
+  again on the still-open proposal. This double-vote window is only reachable
+  when `voting_period > 2_592_000` ledgers (~150 days). Typical short voting
+  periods are not at risk.
+- `DataKey::Delegation(voter)` and `DataKey::DelegationCount(delegate)` are not
+  bumped on reads. Archival of a Delegation entry causes the voter to appear
+  undelegated; archival of DelegationCount causes the delegate's vote weight to
+  be under-counted.
+- The document includes a proposed fix for `has_voted` (extend TTL on the
+  existence check) marked as out of scope for this documentation-only issue.
+
+**Why:** Issue #201 requested identification of which entries are at risk and
+whether has_voted returning false after archival allows double voting. This
+analysis answers both questions and documents the TTL extension strategy for
+every `DataKey` variant.
+
+**BREAKING:** None. New documentation file only; no contract source was changed.
+
+**Test results:** `bash scripts/check_claims.sh` → OK (no new VERIFIED rows
+added).
+
+Closes #201

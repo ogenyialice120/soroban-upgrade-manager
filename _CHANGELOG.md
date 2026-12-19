@@ -1248,3 +1248,49 @@ Closes #51
 **BREAKING:** None — no existing scripts were modified.
 
 **Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
+
+## 2026-12-19 — scripts/vote-wrapper-166 (Issue #166)
+
+### Changes
+
+**scripts/vote.sh** — New executable wrapper script around
+`stellar contract invoke ... -- vote`.
+
+- Accepts `--manager`, `--source` (CLI key name that signs), `--network`
+  (default `testnet`), `--voter`, `--proposal-id`, and `--approve true|false`,
+  plus `--opt=value` forms and `-h/--help`.
+- Validates required options, rejects non-boolean `--approve` values and
+  non-numeric proposal IDs before invoking the CLI.
+- Checks that the `stellar` binary is installed.
+- Invokes the contract exactly as documented in README.md Usage section 3:
+  `vote --voter <ADDR> --proposal_id <ID> --approve <BOOL>`.
+- Prints a success line, or the CLI error output followed by a human-readable
+  hint for known contract errors (`ProposalNotFound`, `VotingClosed`,
+  `VotingPeriodEnded`/`VotingStillActive`, `AlreadyVoted`, `HasDelegated`,
+  `NotInitialized`).
+
+**Why:** Voting requires the caller to sign with the voter's key and pass the
+exact argument names expected by `vote(voter, proposal_id, approve)`. The raw
+invoke command is long and easy to get wrong (wrong flag name, missing
+`--source`, `--approve` given as `yes`). The wrapper centralizes the correct
+invocation, validates inputs up front, and turns contract error codes into
+plain-language hints so a voter can self-diagnose failures such as double
+voting or voting after the window closed.
+
+**BREAKING:** None. New script only; no existing scripts or contract sources
+were modified.
+
+**Test results:** `bash scripts/vote.sh --help` prints usage and exits 0;
+missing/invalid options (`--proposal-id x`, `--approve maybe`, absent
+required flags) exit non-zero with an ERROR line; `stellar`-missing path
+exits non-zero with the install hint; `bash -n scripts/vote.sh` clean;
+`shellcheck scripts/vote.sh` clean. No Rust files were
+touched. For the record, on this branch `cargo fmt --all -- --check` passes,
+while `cargo clippy ... -D warnings` and `cargo test --workspace` fail for
+pre-existing reasons in `contracts/upgrade-manager/src/test.rs` on `main`:
+`proptest` is referenced (test.rs:4400, 4427, 4560) but absent from
+dev-dependencies, a `Config` initializer (test.rs:4415) omits the required
+`proposal_min_interval` field, and two imports (test.rs:4398-4399) are unused.
+Fixing those is out of scope for this PR.
+
+Closes #166

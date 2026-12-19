@@ -1248,3 +1248,63 @@ Closes #51
 **BREAKING:** None — no existing scripts were modified.
 
 **Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
+
+## 2026-12-19 — scripts/check-all-ci-164 (Issue #164)
+
+### Changes
+
+**scripts/check_all.sh** — New executable script mirroring
+`.github/workflows/ci.yml` locally.
+
+- Runs every CI check in the workflow's exact order, each in its own step
+  function: `cargo fmt --all -- --check`;
+  `cargo clippy --workspace --all-targets -- -D warnings`;
+  `cargo build --workspace`; `cargo test --workspace`; the wasm release build
+  (`cargo build --target wasm32v1-none --release --manifest-path
+  contracts/upgrade-manager/Cargo.toml`); `bash scripts/check_claims.sh`;
+  and fixture verification (`sha256sum -c SHA256SUMS` inside
+  `contracts/upgrade-manager/tests/fixtures`).
+- Uses `set -euo pipefail`; every step function is invoked as an `if`
+  condition so `set -e` does not abort the run on a failing check, and each
+  outcome is recorded in PASS/FAIL arrays.
+- Prints the check name before each step (`==> label`) and its verdict after
+  (`<== PASS/FAIL: label`), then a final summary table listing every step's
+  result plus an aggregate line. Exits 0 only when all checks pass, 1 when any
+  failed, and 2 on bad usage.
+- Supports `-h/--help` describing all seven checks; rejects unknown
+  arguments.
+- Resolves the repo root from the script location, so it can be run from any
+  working directory; adds the `wasm32v1-none` target best-effort via rustup
+  before the wasm step (mirroring `scripts/build_fixtures.sh`); verifies
+  `cargo` is installed up front.
+
+**Why:** Contributors currently have to read `.github/workflows/ci.yml` and
+re-type seven commands to reproduce CI before pushing, and failures surface
+only after the push. A single mirror script lets them run the identical
+pipeline locally in one command, see a per-check pass/fail summary, and get the
+same non-zero exit status CI would — catching formatting, lint, build, test,
+wasm, claims-audit, and fixture-checksum problems before opening a PR.
+
+**BREAKING:** None. New script only; no existing scripts, workflow files, or
+contract sources were modified.
+
+**Test results:** A full local run on this branch produced:
+PASS cargo fmt --check; FAIL cargo clippy -D warnings; PASS cargo build
+(native); FAIL cargo test; PASS cargo build (wasm release) —
+`target/wasm32v1-none/release/soroban_upgrade_manager.wasm` was produced;
+PASS check_claims.sh ("OK: All claims audit checks passed."); PASS fixture
+SHA256SUMS (target_v1.wasm and target_v2.wasm both OK); the script printed the
+per-step verdicts plus the summary table and exited 1, matching the two
+failing checks. The two FAILs reproduce pre-existing breakage on `main`
+itself, in `contracts/upgrade-manager/src/test.rs`: the issue-#203
+property-test module references `proptest` (test.rs:4400, 4427, 4560) while
+`proptest` is absent from `[dev-dependencies]` in
+`contracts/upgrade-manager/Cargo.toml` (only a stale `Cargo.lock` record
+remains), a `Config` initializer (test.rs:4415) omits the required
+`proposal_min_interval` field, and two imports (test.rs:4398-4399) are
+unused — the same failures CI would report for the current `main` commit.
+Also verified: `bash scripts/check_all.sh --help` exits 0 and prints the
+check list; an unknown argument exits 2 with usage; `bash -n
+scripts/check_all.sh` clean; `shellcheck scripts/check_all.sh` clean.
+
+Closes #164

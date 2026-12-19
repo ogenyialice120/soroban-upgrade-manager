@@ -4,7 +4,13 @@
 # Build the v1 and v2 WASM binaries for example-target and write them
 # to contracts/upgrade-manager/tests/fixtures/.
 #
-# Usage (from repo root):
+# Usage:
+#   bash scripts/build_fixtures.sh [--help]
+#
+# Arguments:
+#   --help    Show this help message and exit
+#
+# Example:
 #   bash scripts/build_fixtures.sh
 #
 # To regenerate committed fixtures after changing example-target source:
@@ -24,11 +30,43 @@
 # fixtures match SHA256SUMS. Rebuilding on another machine may produce
 # different bytes (build paths are embedded), so a checksum match is the
 # only check performed in CI.
-#
-#   rustup install 1.88.0
-#   rustup target add wasm32v1-none --toolchain 1.88.0
 
 set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+show_help() {
+    cat <<EOF
+Usage: $(basename "$0") [--help]
+
+Build v1 and v2 WASM fixtures for the example-target contract and write
+them to contracts/upgrade-manager/tests/fixtures/.
+
+Also regenerates the SHA256SUMS file used by CI drift detection.
+
+Arguments:
+  --help    Show this help message and exit
+
+Toolchain:
+  Requires Rust 1.88.0 and the wasm32v1-none target.
+  The script installs them automatically via rustup if needed.
+
+Example:
+  # Build and commit updated fixtures
+  bash scripts/build_fixtures.sh
+  git add contracts/upgrade-manager/tests/fixtures/
+  git commit -m "chore: regenerate example-target fixture WASMs"
+EOF
+}
+
+# Parse --help before anything else
+for arg in "$@"; do
+    if [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+        show_help
+        exit 0
+    fi
+done
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURE_DIR="$REPO_ROOT/contracts/upgrade-manager/tests/fixtures"

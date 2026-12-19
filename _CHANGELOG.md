@@ -1248,3 +1248,63 @@ Closes #51
 **BREAKING:** None — no existing scripts were modified.
 
 **Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
+
+## 2026-12-19 — github/release-notes-template-163 (Issue #163)
+
+### Changes
+
+**.github/release-notes-template.md** — New release notes template.
+
+- Documents its own placeholders (`__TAG__`, `__SHA256__`, `__REPO__`,
+  `__RUN__`) and states which workflow fields fill them.
+- Structured sections: Version, Build artifact, Verify the artifact, Deploy,
+  Breaking changes, Migration notes, Documentation links, Build provenance.
+- The artifact table names the exact release artifact
+  (`soroban_upgrade_manager.wasm`, matching the crate `soroban_upgrade_manager`
+  built from package `soroban-upgrade-manager`), its build path
+  (`target/wasm32v1-none/release/soroban_upgrade_manager.wasm`), and the
+  `.sha256` sidecar file the workflow already attaches.
+- Verification section reproduces the workflow's digest computation
+  (`sha256sum`) and shows how to rebuild the WASM from the tag.
+- Deploy section carries the canonical
+  `stellar contract deploy --wasm soroban_upgrade_manager.wasm ...` command
+  plus the `initialize` invocation, and links README/walkthrough/
+  storage-layout/choosing-parameters/error-troubleshooting docs at the
+  released tag.
+- Breaking-changes and migration-notes sections ship with explicit "None"/
+  "No migration required" text plus commented authoring guidance, so future
+  maintainers fill them in only when needed.
+
+**.github/workflows/release.yml** — Release body now renders from the template.
+
+- New step "Render release notes from template" runs after the SHA-256 step
+  and substitutes `GITHUB_REF_NAME`, `steps.sha.outputs.sha256`,
+  `GITHUB_REPOSITORY`, and the run URL into
+  `.github/release-notes-template.md`, writing `release-notes.md`.
+- The `softprops/action-gh-release@v2` step replaces its inline `body:` with
+  `body_path: release-notes.md`; `generate_release_notes: true` is retained so
+  GitHub's automated change listing is appended after the structured body,
+  and the `files:` list is unchanged.
+
+**Why:** The release workflow previously rendered a short inline body
+duplicating artifact/SHA/deploy text inside YAML, with no sections for
+breaking changes, migration steps, or doc links — the information operators
+need when deciding whether and how to redeploy. The workflow also hard-coded
+the upstream repository URL in the README link, which breaks on forks. Moving
+the body into a reviewed template file makes release notes diffable in PRs,
+keeps a single source of truth for artifact paths and the deploy command, and
+lets the workflow fill in tag/SHA/repo/run provenance mechanically.
+
+**BREAKING:** None. Release-notes presentation only; the built artifacts,
+their names, and the checksum computation are unchanged.
+
+**Test results:** `bash scripts/check_claims.sh` → "OK: All claims audit
+checks passed."; `.github/workflows/release.yml` parses as valid YAML
+(python yaml.safe_load) and its final step still sets
+`generate_release_notes: true`, the unchanged `files:` list, and
+`body_path: release-notes.md`; rendering the template locally with the same
+sed substitutions used by the workflow (`__TAG__`/`__SHA256__`/`__REPO__`/
+`__RUN__`) leaves zero unresolved placeholders and injects the SHA-256 value
+into the artifact table and verification commands.
+
+Closes #163

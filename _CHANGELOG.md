@@ -696,3 +696,23 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+
+---
+
+## 2026-12-20 — feature/dry-run-wrapper-scripts
+
+### Changes
+
+**scripts/deploy.sh** (new file) — Deploy the upgrade-manager contract. Accepts `--wasm`, `--source`, `--network`, `--dry-run`, `--help`. Runs `stellar contract deploy`.
+
+**scripts/propose.sh** (new file) — Propose an upgrade. Accepts `--contract-id`, `--wasm-hash`, `--description`, `--source`, `--network`, `--dry-run`, `--help`. Runs `stellar contract invoke ... -- propose_upgrade`.
+
+**scripts/vote.sh** (new file) — Cast a vote. Accepts `--contract-id`, `--proposal-id`, `--approve` (true/false), `--source`, `--network`, `--dry-run`, `--help`. Validates that `--approve` is `true` or `false`. Runs `stellar contract invoke ... -- vote`.
+
+**scripts/finalize.sh** (new file) — Finalize voting. Accepts `--contract-id`, `--proposal-id`, `--source`, `--network`, `--dry-run`, `--help`. Runs `stellar contract invoke ... -- finalize_voting`.
+
+**scripts/execute.sh** (new file) — Execute a queued proposal. Accepts `--contract-id`, `--proposal-id`, `--source`, `--network`, `--dry-run`, `--help`. Runs `stellar contract invoke ... -- execute`.
+
+**Why:** Wrapper scripts that invoke the contract now support a `--dry-run` flag that prints the full stellar command without executing it. This lets users verify arguments before submitting a transaction. Without `--dry-run`, each script executes normally.
+
+**Test results:** All five scripts pass `shellcheck`. Dry-run smoke tests confirm each prints `[DRY RUN] would execute: stellar ...` without calling stellar.

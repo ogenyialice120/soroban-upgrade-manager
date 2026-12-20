@@ -696,3 +696,21 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+---
+
+## 2026-12-20 — feature/upload-wasm-script
+
+### Changes
+
+**scripts/upload_wasm.sh** (new file) — Script to upload a WASM file to the Stellar network and print the returned hash.
+
+Accepts `--wasm` (path), `--source` (key name), `--network`, and `--help`. Validates all required arguments and that the WASM file exists before calling `stellar contract upload`. Captures and prints the returned hash so it can be used in shell variable assignment:
+
+```
+V2_HASH=$(bash scripts/upload_wasm.sh --wasm target_v2.wasm --source alice --network testnet)
+```
+
+**Why:** README "How to reproduce" step 8 shows manually running `stellar contract upload` and capturing the hash. This script wraps that step with argument validation and a `--help` message, reducing the chance of errors when uploading a WASM before proposing an upgrade.
+
+**Test results:** Script passes shellcheck. `--help` prints usage. Missing arguments and missing files produce descriptive error messages.
+

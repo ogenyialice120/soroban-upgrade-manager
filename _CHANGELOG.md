@@ -813,3 +813,26 @@ every term back to the code where it is enforced.
 **BREAKING:** None. New documentation file only; no contract source changes.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2025-07-14 — feat/python-example-181
+
+### Changes
+
+**client/python-scripts/propose_and_vote.py** (new file)
+- Python script using stellar-sdk to connect to Stellar testnet Soroban RPC.
+- Calls `propose_upgrade` and `vote` on the upgrade manager contract.
+- Reads all secrets and config from environment variables (no hardcoded keys).
+- Prints transaction results and proposal ID to stdout.
+
+**client/python-scripts/requirements.txt** (new file)
+- Pins `stellar-sdk==11.0.0`.
+
+**client/python-scripts/README.md** (new file)
+- Documents environment variables, prerequisites, installation, and usage.
+
+**Why:** No Python example existed for interacting with the contract. This
+demonstrates cross-language support using the Stellar Python SDK.
+
+Closes #181

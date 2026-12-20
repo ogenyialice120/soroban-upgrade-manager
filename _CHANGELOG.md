@@ -1099,3 +1099,39 @@ approximate.
 `bash scripts/check_claims.sh` → OK. No Rust source files were changed.
 
 Closes #87
+
+---
+
+## 2026-12-02 — test/integration-tests-138 (Issue #138)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Added seven new integration test modules, each covering one example target contract through the full governance flow (propose → vote → finalize → execute → verify).
+
+- `counter_upgrade_integration::test_counter_target_upgrade_through_manager` — deploys counter-target v1, runs the governance flow, and verifies `increment()` adds 2 (v2 behaviour) after the upgrade.
+- `admin_upgrade_integration::test_admin_target_upgrade_through_manager` — deploys admin-target v1 with separate manager and admin roles, runs the governance flow, and verifies `version()` returns 2 and `admin_calls` count persists.
+- `migration_upgrade_integration::test_migration_target_upgrade_through_manager` — stores a value under `old_key`, runs the governance flow, and verifies the value is accessible under `new_key` (v2) after the upgrade.
+- `token_upgrade_integration::test_token_target_upgrade_through_manager` — credits a balance before the upgrade, runs the governance flow, and verifies the balance survives and the new v2 `transfer()` function is callable.
+- `feature_add_upgrade_integration::test_feature_add_target_upgrade_through_manager` — runs the governance flow and verifies `get_description()` (absent in v1) is callable and returns the expected string after the upgrade.
+- `storage_preserve_upgrade_integration::test_storage_preserve_target_upgrade_through_manager` — sets a count in v1, runs the governance flow, and verifies the count survives and `increment()` (v2) reads the same storage key.
+- `bad_target_upgrade_integration::test_bad_target_upgrade_through_manager` — governance flow for the anti-example target; confirms the proposal transitions to Executed (the missing auth check in `upgrade()` is irrelevant when the manager itself is the caller).
+
+**contracts/upgrade-manager/Cargo.toml** — Added `counter-target`, `admin-target`, `migration-target`, `token-target`, `feature-add-target`, `storage-preserve-target`, and `bad-target` as dev-dependencies.
+
+**contracts/feature-add-target/src/lib.rs** — Moved v2-only `get_description()` into its own `#[cfg(feature = "v2")] #[contractimpl]` block to avoid a compiler error when `#[cfg]` is applied to an individual method inside `#[contractimpl]`; added `extern crate std`; fixed `format!` macro reference and `catch_unwind` with `AssertUnwindSafe`; fixed WASM artefact lookup path.
+
+**contracts/storage-preserve-target/src/lib.rs** — Fixed borrow-after-move in the v2 `increment()` function (`env.clone()` added).
+
+**contracts/token-target/src/lib.rs** — Fixed `format!` macro reference and WASM artefact lookup path; added `extern crate std`.
+
+### Why
+
+Each new example target now has a dedicated integration test that proves the manager's governance flow works end-to-end for that target, satisfying the acceptance criteria of issue #138.
+
+### Test results
+
+`cargo fmt --all -- --check` → OK.  
+`cargo clippy --workspace --all-targets -- -D warnings` → OK.  
+`cargo test --workspace` → 113 tests in upgrade-manager, all passing; all other crate tests passing.
+
+Closes #138

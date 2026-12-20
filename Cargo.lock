@@ -621,6 +621,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "feature-add-target"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1517,9 +1524,16 @@ dependencies = [
 name = "soroban-upgrade-manager"
 version = "0.1.0"
 dependencies = [
+ "admin-target",
+ "bad-target",
+ "counter-target",
  "example-target",
+ "feature-add-target",
+ "migration-target",
  "sha2",
  "soroban-sdk",
+ "storage-preserve-target",
+ "token-target",
  "triple-target",
 ]
 
@@ -1583,6 +1597,13 @@ dependencies = [
  "serde",
  "serde_with",
  "stellar-strkey",
+]
+
+[[package]]
+name = "storage-preserve-target"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
 ]
 
 [[package]]
@@ -1714,6 +1735,13 @@ name = "tinyvec_macros"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
+
+[[package]]
+name = "token-target"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
 
 [[package]]
 name = "triple-target"

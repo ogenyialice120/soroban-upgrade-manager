@@ -9,14 +9,21 @@
 # 3. Every status is VERIFIED, REWORDED, or REMOVED.
 #
 # Usage:
-#   bash scripts/check_claims.sh
+#   bash scripts/check_claims.sh [--help]
+#
+# Arguments:
+#   --help    Show this help message and exit
 #
 # Exit codes:
 #   0 — all checks passed
 #   1 — one or more checks failed
+#
+# Example:
+#   bash scripts/check_claims.sh
 
 set -euo pipefail
 
+<<<<<<< HEAD
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 NC='\033[0m'
@@ -32,6 +39,41 @@ if ! command -v grep &>/dev/null; then
     printf '%bError: grep not found. Please install grep.%b\n' "${RED}" "${NC}" >&2
     exit 1
 fi
+=======
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+show_help() {
+    cat <<EOF
+Usage: $(basename "$0") [--help]
+
+Validate docs/claims-audit.md against the test suite.
+
+Checks performed:
+  1. Every VERIFIED row has a test function name in backticks.
+  2. Every named test exists as "fn <name>" in test.rs (whole-word match).
+  3. Every status value is VERIFIED, REWORDED, or REMOVED.
+
+Arguments:
+  --help    Show this help message and exit
+
+Exit codes:
+  0    All checks passed
+  1    One or more checks failed
+
+Example:
+  bash scripts/check_claims.sh
+EOF
+}
+
+# Parse --help before anything else
+for arg in "$@"; do
+    if [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+        show_help
+        exit 0
+    fi
+done
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLAIMS_FILE="$REPO_ROOT/docs/claims-audit.md"
@@ -77,8 +119,12 @@ while IFS= read -r line; do
     IFS='|' read -ra FIELDS <<< "$trimmed"
     # Clean up whitespace from each field
     for i in "${!FIELDS[@]}"; do
+<<<<<<< HEAD
         # shellcheck disable=SC2004
         FIELDS[$i]="$(echo "${FIELDS[$i]}" | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')"
+=======
+        FIELDS[i]="$(echo "${FIELDS[$i]}" | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')"
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
     done
 
     num_fields=${#FIELDS[@]}
@@ -113,7 +159,13 @@ while IFS= read -r line; do
                 ERRORS=$((ERRORS + 1))
                 continue
             fi
+<<<<<<< HEAD
             # Extract test names from backtick-quoted strings
+=======
+            # Extract test names from backtick-quoted strings.
+            # SC2016: single quotes are intentional — the pattern contains PCRE
+            # metacharacters (\K, \w) that must not be interpreted by the shell.
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
             # shellcheck disable=SC2016
             test_names=$(echo "$test_name_raw" | grep -oP '`\Ktest_\w+(?=`)' || true)
 
@@ -144,7 +196,11 @@ done < "$CLAIMS_FILE"
 # ---------------------------------------------------------------------------
 
 if [[ "$ERRORS" -gt 0 ]]; then
+<<<<<<< HEAD
     printf '\n'
+=======
+    echo ""
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
     printf '%bFAILED: %s error(s) found in claims audit.%b\n' "${RED}" "$ERRORS" "${NC}" >&2
     exit 1
 fi

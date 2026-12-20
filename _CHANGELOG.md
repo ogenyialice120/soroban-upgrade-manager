@@ -628,6 +628,26 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes; `cargo build --target wasm32v1-none --release --manifest-path contracts/counter-target/Cargo.toml` succeeds. (Validated against existing patterns; `cargo` not available in this environment to run commands directly.)
 
+## 2026-12-01 — feature/finalize-script (closes #188)
+
+### Changes
+
+**client/node-scripts/finalize.js** (new file) — Node.js script that calls `finalize(proposal_id)` on the upgrade manager contract and prints the result (`Queued` or `Defeated`).
+
+- Reads `CONTRACT_ID`, `PROPOSAL_ID`, `SECRET_KEY`, `RPC_URL`, and `NETWORK_PASSPHRASE` from environment variables. `PROPOSAL_ID` can also be passed as the first CLI argument.
+- Validates all required env vars and prints clear messages if any are missing.
+- Loads the source account, builds an `invokeHostFunction` transaction, simulates it before submitting (so errors like `VotingStillActive` surface without spending fees), then signs, submits, and polls for confirmation.
+- Decodes the `ProposalStatus` return value and prints `Queued` or `Defeated` with a follow-up hint.
+- Includes an `ERROR_MESSAGES` decoder that maps all contract error codes (1–19) to human-readable explanations, applied to both simulation failures and transaction failures.
+
+**Why:** No client example showed how to call `finalize` from JavaScript. The script completes the client-side governance lifecycle and gives contributors a runnable testnet example. `finalize` requires no special auth but does need a signer to pay fees, which the script handles.
+
+**BREAKING:** None. New file only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK (no test.rs changes).
+
+---
+
 ## 2026-11-18 — feature/bad-target-anti-example (PR #136)
 
 ### Changes

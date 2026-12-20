@@ -1214,3 +1214,30 @@ Every test that advanced the ledger reproduced the same three-step dance: bump t
 - `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
 
 Closes #219
+
+---
+
+## 2026-12-20 — refactor/governance-validation-helpers (Issue #210)
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs** — Extracted proposal-state validation into named private helpers and reused them across the governance actions.
+
+- Added `require_active(proposal) -> Result<(), Error>` returning `VotingClosed` when the proposal is not `Active`.
+- Added `require_voting_open(env, proposal) -> Result<(), Error>` returning `VotingPeriodEnded` when `ledger.sequence() > voting_ends_at`.
+- Added `require_cancellable(proposal) -> Result<(), Error>` returning `ProposalFinalized` for the terminal statuses (`Executed | Cancelled | Defeated`).
+- `cast_vote` now calls `require_active` followed by `require_voting_open`; `finalize_voting` calls `require_active`; `cancel_proposal` replaces its inline terminal-status `match` with `require_cancellable`. All three helpers are exercised by at least one action.
+
+### Why
+
+The same state/time checks were written inline (and slightly differently) in `cast_vote`, `finalize_voting` and `cancel_proposal`, with `cancel_proposal` carrying a bare `match` block for terminal statuses. Naming each check after the error it returns makes the intent of every action read as a sequence of guarded steps and keeps future state checks in one place. Behavior is unchanged: identical error variants are returned in identical order, verified by the untouched 159-test suite.
+
+**BREAKING** — none. Public function signatures, error codes, storage layout and events are unchanged; only `governance.rs` internals were refactored.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
+
+Closes #210

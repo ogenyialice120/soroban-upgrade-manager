@@ -95,6 +95,49 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
 }
 
 // ---------------------------------------------------------------------------
+// Internal helpers — proposal state validation
+// ---------------------------------------------------------------------------
+
+/// Require that `proposal` is still open for voting (status `Active`).
+///
+/// # Errors
+/// - `VotingClosed` — the proposal has left the Active state (finalized,
+///   cancelled, or defeated).
+fn require_active(proposal: &Proposal) -> Result<(), Error> {
+    if proposal.status != ProposalStatus::Active {
+        return Err(Error::VotingClosed);
+    }
+    Ok(())
+}
+
+/// Require that the proposal's voting window is still open at the current
+/// ledger sequence (`sequence <= voting_ends_at`).
+///
+/// # Errors
+/// - `VotingPeriodEnded` — the proposal is Active but the time window for
+///   casting votes has passed.
+fn require_voting_open(env: &Env, proposal: &Proposal) -> Result<(), Error> {
+    if env.ledger().sequence() > proposal.voting_ends_at {
+        return Err(Error::VotingPeriodEnded);
+    }
+    Ok(())
+}
+
+/// Require that `proposal` may still be cancelled, i.e. it is not already in
+/// a terminal state.
+///
+/// # Errors
+/// - `ProposalFinalized` — the proposal is Executed, Cancelled, or Defeated.
+fn require_cancellable(proposal: &Proposal) -> Result<(), Error> {
+    match proposal.status {
+        ProposalStatus::Executed | ProposalStatus::Cancelled | ProposalStatus::Defeated => {
+            Err(Error::ProposalFinalized)
+        }
+        ProposalStatus::Active | ProposalStatus::Queued => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Internal helpers — proposal & vote storage
 // ---------------------------------------------------------------------------
 
@@ -398,14 +441,10 @@ pub fn cast_vote(env: &Env, proposal_id: u64, voter: Address, approve: bool) -> 
 
     let mut proposal = load_proposal(env, proposal_id)?;
 
-    if proposal.status != ProposalStatus::Active {
-        return Err(Error::VotingClosed);
-    }
+    require_active(&proposal)?;
 
     // Voting is only allowed while the voting period is open.
-    if env.ledger().sequence() > proposal.voting_ends_at {
-        return Err(Error::VotingPeriodEnded);
-    }
+    require_voting_open(env, &proposal)?;
 
     if has_voted(env, proposal_id, &voter) {
         return Err(Error::AlreadyVoted);
@@ -465,9 +504,7 @@ pub fn meets_quorum_and_threshold(yes: u32, no: u32, quorum: u32, threshold_pct:
 pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Error> {
     let mut proposal = load_proposal(env, proposal_id)?;
 
-    if proposal.status != ProposalStatus::Active {
-        return Err(Error::VotingClosed);
-    }
+    require_active(&proposal)?;
 
     let current_ledger = env.ledger().sequence();
 
@@ -514,12 +551,7 @@ pub fn cancel_proposal(env: &Env, caller: &Address, proposal_id: u64) -> Result<
 
     let mut proposal = load_proposal(env, proposal_id)?;
 
-    match proposal.status {
-        ProposalStatus::Executed | ProposalStatus::Cancelled | ProposalStatus::Defeated => {
-            return Err(Error::ProposalFinalized)
-        }
-        _ => {}
-    }
+    require_cancellable(&proposal)?;
 
     proposal.status = ProposalStatus::Cancelled;
     save_proposal(env, &proposal);

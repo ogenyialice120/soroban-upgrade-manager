@@ -14,6 +14,11 @@
 
 #![no_std]
 
+// Tests run as a native binary and need std, even though the library
+// crate is #![no_std] for the WASM target.
+#[cfg(test)]
+extern crate std;
+
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env};
 
 #[contract]
@@ -33,15 +38,6 @@ impl FeatureAddTarget {
         return 2;
         #[cfg(not(feature = "v2"))]
         return 1;
-    }
-
-    /// v2 only: return a human-readable description of the contract.
-    #[cfg(feature = "v2")]
-    pub fn get_description(_env: Env) -> soroban_sdk::String {
-        soroban_sdk::String::from_str(
-            &_env,
-            "feature-add-target v2: adds get_description()",
-        )
     }
 
     /// Return the stored manager address.
@@ -64,20 +60,37 @@ impl FeatureAddTarget {
     }
 }
 
+/// v2 only: adds `get_description()` to the contract.
+///
+/// Placing the v2-only function in a separate `#[contractimpl]` block
+/// (guarded by `#[cfg(feature = "v2")]`) avoids the
+/// `use of unresolved module __get_description` error that occurs when
+/// `#[cfg(feature = "v2")]` is applied to an individual method inside a
+/// `#[contractimpl]` block.
+#[cfg(feature = "v2")]
+#[contractimpl]
+impl FeatureAddTarget {
+    /// Return a human-readable description of this contract version.
+    pub fn get_description(env: Env) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(&env, "feature-add-target v2: adds get_description()")
+    }
+}
+
 #[cfg(test)]
 mod test {
     use crate::{FeatureAddTarget, FeatureAddTargetClient};
-    use soroban_sdk::{
-        testutils::Address as _, Address, BytesN, Env, Symbol,
-    };
+    use soroban_sdk::{testutils::Address as _, Address, Env, Symbol};
 
     fn v2_wasm_bytes(env: &Env) -> soroban_sdk::Bytes {
         use std::path::PathBuf;
 
         let manifest_dir =
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
-        let artifact = format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));
+        let artifact = std::format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));
+        // Workspace target is two levels up from the crate manifest dir.
         let wasm_path = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("..")
             .join("target")
             .join("wasm32v1-none")
             .join("release")
@@ -126,10 +139,10 @@ mod test {
         // v1 does not expose get_description: invoking it by name must fail
         // (function not found), which surfaces as a panic from the host.
         let desc_sym = Symbol::new(&env, "get_description");
-        let panicked = std::panic::catch_unwind(|| {
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _: soroban_sdk::String =
                 env.invoke_contract(&target_id, &desc_sym, soroban_sdk::vec![&env]);
-        });
+        }));
         assert!(
             panicked.is_err(),
             "calling get_description on v1 must fail (function not found)"
@@ -141,17 +154,11 @@ mod test {
         client.upgrade(&new_wasm_hash);
 
         // v2 exposes get_description and returns the description string.
-        let description: soroban_sdk::String = env.invoke_contract(
-            &target_id,
-            &desc_sym,
-            soroban_sdk::vec![&env],
-        );
+        let description: soroban_sdk::String =
+            env.invoke_contract(&target_id, &desc_sym, soroban_sdk::vec![&env]);
         assert_eq!(
             description,
-            soroban_sdk::String::from_str(
-                &env,
-                "feature-add-target v2: adds get_description()"
-            ),
+            soroban_sdk::String::from_str(&env, "feature-add-target v2: adds get_description()"),
             "get_description must exist and return the description after upgrade"
         );
         assert_eq!(client.version(), 2u32);

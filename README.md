@@ -69,21 +69,43 @@ soroban-upgrade-manager/
 │   │   │   ├── governance.rs    # Proposal creation, voting, finalization
 │   │   │   ├── timelock.rs      # Timelock enforcement helpers
 │   │   │   ├── types.rs         # Shared types, storage keys, errors
-│   │   │   └── test.rs          # Test suite (66 tests)
+│   │   │   └── test.rs          # Test suite
 │   │   ├── tests/fixtures/     # Committed example-target WASM + SHA256SUMS
 │   │   └── Cargo.toml
-│   └── example-target/          # Minimal upgradable contract for tests/walkthrough
-│       ├── src/lib.rs
-│       └── Cargo.toml
+│   ├── example-target/         # Minimal upgradable contract (reference implementation)
+│   ├── counter-target/         # Counter that increments faster in v2
+│   ├── admin-target/           # Two-role model: separate manager and admin
+│   ├── migration-target/       # Storage key migration inside upgrade()
+│   ├── token-target/           # Token balance preserved across WASM swap
+│   ├── feature-add-target/     # New function added in v2 (get_description)
+│   ├── storage-preserve-target/# Proves storage layout survives upgrade
+│   ├── triple-target/          # Three-version contract (v1 → v2 → v3)
+│   └── bad-target/             # ⚠ Anti-example: no auth check in upgrade()
 ├── scripts/
-│   └── build_fixtures.sh        # Build v1/v2 WASM fixtures
+│   └── build_fixtures.sh       # Build v1/v2 WASM fixtures
 ├── docs/
-│   └── walkthrough.md           # Step-by-step deployment guide
-├── Cargo.toml                   # Workspace manifest
+│   └── walkthrough.md          # Step-by-step deployment guide
+├── Cargo.toml                  # Workspace manifest
 ├── README.md
 ├── CONTRIBUTING.md
 └── SECURITY.md
 ```
+
+### Example Target Contracts
+
+Each contract under `contracts/` (other than `upgrade-manager`) is a self-contained example target that implements the upgrade pattern. The table below lists them all.
+
+| Contract | Path | What it demonstrates | Feature flags | Anti-example? |
+|---|---|---|---|---|
+| `example-target` | [`contracts/example-target/src/lib.rs`](contracts/example-target/src/lib.rs) | Minimal reference implementation: `__constructor(manager)`, `version()`, `upgrade()`, `get_manager()` | `v2` — `version()` returns 2 | No |
+| `counter-target` | [`contracts/counter-target/src/lib.rs`](contracts/counter-target/src/lib.rs) | Counter with `increment()`; v2 increments by 2 instead of 1; proves storage persists | `v2` — `increment()` adds 2 | No |
+| `admin-target` | [`contracts/admin-target/src/lib.rs`](contracts/admin-target/src/lib.rs) | Multi-role security model: separate upgrade authority (manager) and operational admin; admin cannot upgrade, manager cannot run admin ops | `v2` — `version()` returns 2 | No |
+| `migration-target` | [`contracts/migration-target/src/lib.rs`](contracts/migration-target/src/lib.rs) | Storage migration in `upgrade()`: copies value from `old_key` to `new_key` before swapping WASM so v2 reads from the new key | `v2` — `get_value()` reads `new_key` | No |
+| `token-target` | [`contracts/token-target/src/lib.rs`](contracts/token-target/src/lib.rs) | Tracks a token balance in persistent storage that survives a WASM swap; v2 adds `transfer()` | `v2` — adds `transfer(to, amount)` | No |
+| `feature-add-target` | [`contracts/feature-add-target/src/lib.rs`](contracts/feature-add-target/src/lib.rs) | Demonstrates adding an entirely new function in v2: `get_description()` is absent in v1 and present in v2 | `v2` — adds `get_description()`, `version()` returns 2 | No |
+| `storage-preserve-target` | [`contracts/storage-preserve-target/src/lib.rs`](contracts/storage-preserve-target/src/lib.rs) | Proves instance storage (`count`) survives a WASM upgrade; v2 adds `increment()` that reads the same key | `v2` — adds `increment()` | No |
+| `triple-target` | [`contracts/triple-target/src/lib.rs`](contracts/triple-target/src/lib.rs) | Supports three sequential upgrades (v1 → v2 → v3); proves the upgrade mechanism works repeatedly and the manager relationship is preserved across both upgrades | `v2` — returns 2; `v3` — returns 3 | No |
+| `bad-target` | [`contracts/bad-target/src/lib.rs`](contracts/bad-target/src/lib.rs) | ⚠ **Anti-example**: `upgrade()` has no `manager.require_auth()` call; anyone can replace the WASM without governance approval | None | **Yes** |
 
 ### Proposal Lifecycle
 
@@ -117,7 +139,7 @@ The voting period (`voting_period` ledgers) runs from proposal creation to
 ### Prerequisites
 
 - [Rust](https://rustup.rs/)
-- [Stellar CLI](https://developers.stellar.org/docs/tools/developer-tools/stellar-cli) (`stellar` v22+)
+- [Stellar CLI](https://developers.stellar.org/docs/tools/stellar-cli) (`stellar` v22+)
 
 ### Build
 
@@ -236,7 +258,7 @@ The v2 upload transaction hash was not recorded.
    ```
 7. Initialize and check:
    ```bash
-   stellar contract invoke --id "$MANAGER_ID" --source alice --network testnet -- initialize --admin alice --voting_period 20 --timelock_delay 20 --quorum 1 --approval_threshold_pct 51
+   stellar contract invoke --id "$MANAGER_ID" --source alice --network testnet -- initialize --admin alice --voting_period 20 --timelock_delay 20 --quorum 1 --approval_threshold_pct 51 --proposal_min_interval 0
    stellar contract invoke --id "$MANAGER_ID" --source alice --network testnet -- get_config
    stellar contract invoke --id "$TARGET_ID" --source alice --network testnet -- version
    ```
@@ -250,7 +272,7 @@ The v2 upload transaction hash was not recorded.
 
 9. Propose and vote:
    ```bash
-   stellar contract invoke --id "$MANAGER_ID" --source alice --network testnet -- propose_upgrade --proposer alice --target "$TARGET_ID" --new_wasm_hash "$V2_HASH" --description "upgrade target to v2"
+   stellar contract invoke --id "$MANAGER_ID" --source alice --network testnet -- propose_upgrade --proposer alice --target "$TARGET_ID" --new_wasm_hash "$V2_HASH" --title "upgrade target to v2" --description "upgrade target to v2" --metadata_hash 0000000000000000000000000000000000000000000000000000000000000000
    stellar contract invoke --id "$MANAGER_ID" --source alice --network testnet -- vote --voter alice --proposal_id 0 --approve true
    ```
 
@@ -285,12 +307,15 @@ stellar contract invoke \
   --voting_period 17280 \
   --timelock_delay 17280 \
   --quorum 3 \
-  --approval_threshold_pct 51
+  --approval_threshold_pct 51 \
+  --proposal_min_interval 720
 ```
 
 > Both `voting_period` and `timelock_delay` are in ledgers. At ~5 s/ledger,
 > 17 280 ≈ 24 hours. The voting period is when votes are accepted; the timelock
 > delay is the mandatory wait between finalization and execution.
+> `proposal_min_interval` limits how often a single address can create proposals
+> (720 ledgers ≈ 1 hour). Set to 0 to disable the rate limit.
 
 ### 2. Propose an upgrade
 
@@ -303,8 +328,14 @@ stellar contract invoke \
   --proposer <PROPOSER_ADDRESS> \
   --target <TARGET_CONTRACT_ID> \
   --new_wasm_hash <WASM_HASH_HEX> \
-  --description "Upgrade to v2: add rate limiting"
+  --title "Upgrade to v2: add rate limiting" \
+  --description "Upgrade to v2: add rate limiting" \
+  --metadata_hash 0000000000000000000000000000000000000000000000000000000000000000
 ```
+
+> `--title` (1–128 bytes) and `--metadata_hash` (a `BytesN<32>`,
+> 64-character hex string) are required parameters. Use 64 hex zeros for
+> `--metadata_hash` when there is no off-chain metadata.
 
 ### 3. Vote
 
@@ -349,6 +380,7 @@ stellar contract invoke \
 | `timelock_delay` | `u32` | Ledgers between `finalize()` and earliest `execute()`. The timelock starts when `finalize()` is called, not when the proposal is created. Min: 1. |
 | `quorum` | `u32` | Minimum total votes (YES + NO) for a proposal to be considered. Min: 1. |
 | `approval_threshold_pct` | `u32` | Percentage of YES votes required (1–100). E.g. `51` = simple majority. |
+| `proposal_min_interval` | `u32` | Minimum ledgers between successive proposals from the same address. `0` disables the rate limit. At ~5 s/ledger, `720` ≈ 1 hour. |
 
 ---
 
@@ -404,9 +436,11 @@ Use at your own risk.
   even after it has passed the vote, during the timelock delay. This is a
   deliberate safety valve, but it means the admin can unilaterally block an
   approved upgrade.
-- **No proposal deposit:** Creating a proposal is free, so spam is possible.
-  An attacker can flood the contract with proposals to increase gas costs for
-  legitimate users.
+- **No proposal deposit:** Creating a proposal is free, so spam is possible even with the rate limit.
+  An attacker who creates many addresses can still flood the contract with proposals
+  (one per address per `proposal_min_interval` ledgers). The rate limit reduces the
+  throughput from a single address. Consider combining it with a proposal deposit for
+  stronger spam protection.
 - **Timelock starts at finalize:** The mandatory delay begins when someone calls
   `finalize()`, not when the proposal is created. If no one finalizes, the
   proposal stays Active indefinitely.
@@ -483,6 +517,12 @@ Every error returned by the contract is a `u32` from the `Error` enum in
 | 17 | `VotingStillActive` | `finalize` called when `ledger.sequence() <= voting_ends_at` | Wait until the voting period has ended |
 | 18 | `EmptyDescription` | `propose_upgrade` with an empty description | Provide a non-empty description (1–256 bytes) |
 | 19 | `InvalidVotingPeriod` | `initialize` or `update_config` with `voting_period` of 0 | Use a value ≥ 1 |
+| 20 | `EmptyTitle` | `propose_upgrade` with an empty title | Provide a non-empty title (1–128 bytes) |
+| 21 | `TitleTooLong` | `propose_upgrade` with a title longer than 128 bytes | Shorten the title to ≤ 128 bytes |
+| 22 | `HasDelegated` | `vote` called by an address that has delegated, or `delegate` called with a delegate who has already delegated | Revoke delegation before voting directly; do not use transitive delegation |
+| 23 | `CannotDelegateToSelf` | `delegate` called with `delegate_to == caller` | Delegate to a different address |
+| 24 | `NotDelegating` | `revoke_delegation` called by an address that has not delegated | Call `delegate` first before revoking |
+| 25 | `ProposalRateLimitExceeded` | `propose_upgrade` called before `proposal_min_interval` ledgers have elapsed since the proposer's last successful proposal | Wait until the interval has elapsed, or set `proposal_min_interval` to `0` to disable the rate limit |
 
 > **Note:** `ProposalDefeated` (code 8) is defined in the `Error` enum but is never
 > returned by any function. When a proposal fails finalization, `finalize()`

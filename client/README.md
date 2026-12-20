@@ -10,10 +10,11 @@ This directory contains example clients for interacting with the Soroban Upgrade
 - [Common Prerequisites](#common-prerequisites)
 - [Environment Variables](#environment-variables)
 - [Node.js Scripts](#nodejs-scripts)
-  - [finalize.js — Finalize a proposal](#finalizejs--finalize-a-proposal)
-  - [execute.js — Execute a queued upgrade](#executejs--execute-a-queued-upgrade)
-- [TypeScript Bindings](#typescript-bindings)
+  - finalize.js — Finalize a proposal
+  - execute.js — Execute a queued upgrade
+- [Planned Examples](#planned-examples)
 - [Error Codes](#error-codes)
+- [Further Reading](#further-reading)
 
 ---
 
@@ -21,10 +22,10 @@ This directory contains example clients for interacting with the Soroban Upgrade
 
 ```
 client/
-├── README.md                    # This file
+├── README.md                # This file
 └── node-scripts/
-    ├── finalize.js              # Finalize a governance proposal
-    └── execute.js               # Execute a queued upgrade after the timelock
+    ├── finalize.js          # Finalize a governance proposal
+    └── execute.js           # Execute a queued upgrade after the timelock
 ```
 
 ---
@@ -48,7 +49,8 @@ client/
 | `SECRET_KEY` | finalize.js, execute.js | Stellar secret key (`S…`) used to sign and pay fees |
 | `PROPOSAL_ID` | all scripts | Numeric proposal ID to operate on |
 
-You can set these in a `.env` file or export them in your shell before running a script.
+You can export them in your shell before running a script, as shown in each
+example below.
 
 ---
 
@@ -121,22 +123,27 @@ node execute.js
 
 ---
 
-## TypeScript Bindings
+## Planned Examples
 
-TypeScript bindings for the upgrade manager will be generated from the contract
-ABI using the Stellar SDK's contract client generator. See the
-[Stellar documentation](https://developers.stellar.org/docs/build/guides/js-sdk/stellar-contract-client)
-for details.
+The following client examples are planned for this directory but have not been
+added yet. This README will gain a section per example as each lands:
 
-**Prerequisites:** Node.js 18+, TypeScript 5+, `@stellar/stellar-sdk`
+- **TypeScript bindings** — generated from the contract ABI with the Stellar
+  SDK contract client generator. See the
+  [Stellar documentation](https://developers.stellar.org/docs/build/guides/js-sdk/stellar-contract-client)
+  for details.
+- **Python scripts** — equivalent lifecycle scripts using the Stellar Python SDK.
+- **HTML dashboard** — a static page for browsing proposals and vote counts.
+- **Error decoder** — a shared module mapping contract error codes to messages.
 
 ---
 
 ## Error Codes
 
-The upgrade manager contract returns numeric error codes. The full list is in
-[`README.md`](../README.md#-error-codes) at the repository root. The most common
-codes you will encounter in client scripts are:
+The upgrade manager contract returns numeric error codes. The full list, with
+triggers and fixes for every code, is in the
+[Error Codes section](../README.md) of the repository root `README.md`. The most
+common codes you will encounter in client scripts are:
 
 | Code | Name | Trigger |
 |------|------|---------|
@@ -146,5 +153,17 @@ codes you will encounter in client scripts are:
 | 7 | `TimelockNotExpired` | Timelock has not elapsed |
 | 17 | `VotingStillActive` | Voting period has not ended |
 
-For the complete error reference, see the
-[Error Codes section in README.md](../README.md#-error-codes).
+For the complete error reference, see the Error Codes section in the
+repository root [`README.md`](../README.md).
+
+---
+
+## Further Reading
+
+- [`README.md`](../README.md) — full contract API table, error codes, and the
+  verified testnet run.
+- [`docs/walkthrough.md`](../docs/walkthrough.md) — end-to-end walkthrough of
+  the governance lifecycle (`propose_upgrade` → `vote` → `finalize` →
+  `execute`), including the contract function details each script above calls.
+- [`docs/claims-audit.md`](../docs/claims-audit.md) — mapping of every
+  documented contract claim to the test that verifies it.

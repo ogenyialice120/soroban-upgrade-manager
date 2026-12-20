@@ -1099,3 +1099,57 @@ approximate.
 `bash scripts/check_claims.sh` → OK. No Rust source files were changed.
 
 Closes #87
+
+---
+
+## 2025-07-14 — feat/pausable-target-140
+
+### Changes
+
+**Cargo.toml** (workspace root)
+- Added `contracts/pausable-target` to workspace `members`.
+
+**contracts/pausable-target/Cargo.toml** (new file)
+- `crate-type = ["cdylib", "rlib"]` for WASM + native test builds.
+- `soroban-sdk` as a workspace dependency.
+- Feature `testutils` enables `soroban-sdk/testutils` for dev.
+
+**contracts/pausable-target/src/lib.rs** (new file)
+- `PausableTarget` contract with two distinct roles stored atomically at deploy time via `__constructor(env, manager, admin)`:
+  - `manager` — the upgrade authority; the only address that may call `upgrade()`.
+  - `admin` — the pause authority; the only address that may call `pause()` and `unpause()`.
+- `pause(env)` — requires `admin.require_auth()`; sets the `paused` instance-storage flag to `true`.
+- `unpause(env)` — requires `admin.require_auth()`; sets the flag to `false`.
+- `is_paused(env) -> bool` — read-only flag query.
+- `action(env) -> Result<u32, Error>` — increments and returns an action counter; returns `Err(Error::ContractPaused)` when paused.
+- `upgrade(env, new_wasm_hash)` — requires `manager.require_auth()`; calls `env.deployer().update_current_contract_wasm`. Works whether paused or not.
+- `get_manager(env)` / `get_admin(env)` — read-only role queries.
+- `Error::ContractPaused` (code 1) returned by `action()` when the contract is paused.
+
+**Tests (12) in `contracts/pausable-target/src/lib.rs`:**
+- `test_constructor_stores_roles_and_unpaused` — constructor stores both roles and starts unpaused.
+- `test_action_works_when_unpaused` — counter increments 1, 2, 3 when unpaused.
+- `test_action_blocked_when_paused` — `try_action()` returns `Err(Ok(ContractPaused))` while paused.
+- `test_action_counter_not_incremented_while_paused` — counter is not changed by a blocked call.
+- `test_pause_sets_flag` — `is_paused()` becomes `true` after `pause()`.
+- `test_unpause_clears_flag` — `is_paused()` returns `false` after `unpause()`.
+- `test_action_works_after_unpause` — `action()` succeeds again after `unpause()`.
+- `test_upgrade_works_while_paused` — `upgrade()` succeeds even while paused.
+- `test_upgrade_works_when_unpaused` — `upgrade()` also works when not paused.
+- `test_pause_without_admin_auth_fails` — `pause()` without admin auth fails at the host level.
+- `test_unpause_without_admin_auth_fails` — `unpause()` without admin auth fails at the host level.
+- `test_upgrade_without_manager_auth_fails` — `upgrade()` without manager auth fails at the host level.
+
+### Why
+
+No existing example target demonstrated the emergency-pause pattern. `pausable-target` shows a realistic production scenario: operations can be blocked by the admin while an upgrade proposal is in flight through governance, and the upgrade can be applied while operations are blocked. The strict role separation (admin controls pause, manager controls upgrade) proves that neither role can exceed its authority.
+
+### Breaking changes
+
+None — new workspace member only.
+
+### Test results
+
+`cargo fmt --all -- --check` clean. `cargo clippy --workspace --all-targets -- -D warnings` clean. `cargo test -p pausable-target` → 12 passed, 0 failed.
+
+Closes #140

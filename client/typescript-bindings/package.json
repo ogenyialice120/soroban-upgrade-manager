@@ -1,0 +1,17 @@
+{
+  "name": "soroban-upgrade-manager",
+  "version": "0.1.0",
+  "description": "TypeScript bindings for the Soroban Upgrade Manager contract",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "12.3.0"
+  },
+  "devDependencies": {
+    "typescript": "5.4.5"
+  }
+}

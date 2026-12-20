@@ -7,6 +7,19 @@ on:
     branches: [ main, master ]
 
 jobs:
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run shellcheck on all scripts
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          scandir: './scripts'
+
   build-and-test:
     name: Build, Test, Lint
     runs-on: ubuntu-latest
@@ -54,4 +67,35 @@ jobs:
       - name: Verify committed fixtures match SHA256SUMS
         run: |
           cd contracts/upgrade-manager/tests/fixtures && sha256sum -c SHA256SUMS
+
+  msrv:
+    name: MSRV Check (Rust 1.88.0)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install MSRV toolchain (1.88.0)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0
+          targets: wasm32v1-none
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-msrv-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-msrv-cargo-
+
+      - name: Build (MSRV)
+        run: cargo build --workspace
+
+      - name: Test (MSRV)
+        run: cargo test --workspace
 

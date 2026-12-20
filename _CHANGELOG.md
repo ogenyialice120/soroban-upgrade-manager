@@ -638,14 +638,14 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 - **Timelock check first:** calls `time_until_executable(proposal_id)` via simulation (no fee). If the result is > 0, prints "Wait N more ledger(s) (~M minute(s))" and exits cleanly without submitting a transaction.
 - If the timelock has expired (result = 0), simulates the `execute` call to surface errors (`NotQueued`, `ProposalNotFound`, etc.) before submitting, then signs, submits, and polls for confirmation.
 - Estimates the remaining real time from ledger count at ~5 seconds/ledger.
-- Includes the same `ERROR_MESSAGES` decoder as `finalize.js`, mapping all contract error codes (1–19) to human-readable explanations.
+- Includes the same `ERROR_MESSAGES` decoder as `finalize.js`, mapping all contract error codes (1–19, including code 8 `ProposalDefeated`) to human-readable explanations; failures of the `time_until_executable` pre-check are decoded too.
 - Prints `✅ execute() succeeded. Proposal N is now Executed.` on success.
 
 **Why:** No client example showed how to call `execute` from JavaScript. The script closes the governance lifecycle from the client side. The timelock pre-check is explicitly required by the issue acceptance criteria and prevents wasted fees when the timelock has not yet elapsed.
 
 **BREAKING:** None. New file only.
 
-**Test results:** `bash scripts/check_claims.sh` → OK (no test.rs changes).
+**Test results:** `node --check client/node-scripts/execute.js` passes; `bash scripts/check_claims.sh` → OK (no test.rs changes); error-code table verified against `README.md` Error Codes section and the `Error` enum in `contracts/upgrade-manager/src/types.rs`. `cargo` was not available in this environment, so no Rust commands were run — no contract source files were touched.
 
 ---
 

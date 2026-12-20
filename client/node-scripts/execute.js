@@ -32,7 +32,6 @@ const {
   Keypair,
   SorobanRpc,
   TransactionBuilder,
-  Networks,
   BASE_FEE,
   xdr,
   nativeToScVal,
@@ -65,6 +64,7 @@ const ERROR_MESSAGES = {
   5: "AlreadyVoted — this address has already voted on the proposal",
   6: "NotQueued — proposal is not in the Queued state (may be Active, Defeated, Executed, or Cancelled)",
   7: "TimelockNotExpired — the timelock delay has not yet elapsed; check time_until_executable",
+  8: "ProposalDefeated — never returned; finalize returns ProposalStatus::Defeated as a success value instead",
   9: "DescriptionTooLong — description exceeds 256 bytes",
   10: "InvalidThreshold — approval_threshold_pct must be 1–100",
   11: "InvalidTimelockDelay — timelock_delay must be >= 1",
@@ -225,9 +225,9 @@ async function main() {
     }
     ledgersRemaining = Number(scValToNative(returnValue));
   } catch (err) {
-    console.error(`ERROR calling time_until_executable: ${err.message || err}`);
+    console.error(`ERROR calling time_until_executable: ${decodeError(err)}`);
     console.error(
-      "  Possible causes: proposal does not exist (ProposalNotFound), or contract not initialized."
+      "  Possible causes: proposal does not exist (ProposalNotFound), proposal is not Queued (NotQueued), or contract not initialized (NotInitialized)."
     );
     process.exit(1);
   }

@@ -1122,3 +1122,54 @@ this invariant. The new test proves the host enforces it in the mock environment
 --all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
 
 Closes #71
+
+---
+
+## 2026-12-20 — docs/security-review-checklist-207 (Issue #207)
+
+### Changes
+
+**docs/security-review-checklist.md** — New file.
+
+A 5–10 minute self-review checklist for PRs that touch contract source files.
+Nine items, each with a brief rationale, the specific code location where the
+pattern is enforced, and reference test names:
+
+1. **Authentication on all state-changing functions** — every function calls
+   `require_auth()` before reading or writing state; auth checks happen before
+   state changes.
+2. **Checks-effects-interactions for cross-contract calls** — state is written
+   before `invoke_contract` calls; rollback leaves the contract consistent.
+3. **Integer overflow protection** — all arithmetic uses `checked_*` methods;
+   `Overflow` (code 15) is returned on failure.
+4. **TTL extension on all storage writes** — every `save_*` and persistent
+   `load_*` call extends TTL with the constants from `types.rs`.
+5. **No front-running vectors** — `initialize` calls auth before the
+   `AlreadyInitialized` check; one-time setup functions follow the same pattern.
+6. **No new storage key collisions** — new `DataKey` variants are distinct from
+   all existing variants; tuple-keyed entries use distinct enum wrappers.
+7. **Proposal state machine correctness** — only allowed status transitions;
+   `execute` requires `Queued`; `cancel` returns `ProposalFinalized` for
+   terminal states.
+8. **Config snapshot isolation** — new `Config` parameters also have a
+   `snap_*` field in `Proposal`; in-flight proposals use the snapshot, not the
+   live config.
+9. **New tests required** — auth tests use `Env::default()` (no
+   `mock_all_auths`); new claims added to `docs/claims-audit.md`.
+
+**CONTRIBUTING.md** — Added one item to the "Pull Request Guidelines" checklist:
+"If your PR changes contract source files, you have worked through the Security
+Review Checklist and all applicable items are satisfied." This surfaces the
+checklist at the point where a contributor decides the PR is ready.
+
+**Why:** CONTRIBUTING.md had PR guidelines but no security-specific checklist.
+Contributors had to read the full source to understand the security patterns in
+use. The checklist gives them a concrete, quick reference covering the patterns
+most likely to introduce vulnerabilities in this codebase.
+
+**BREAKING:** None — documentation only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. No Rust source files
+changed.
+
+Closes #207

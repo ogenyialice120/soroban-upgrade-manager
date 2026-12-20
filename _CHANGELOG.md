@@ -6,6 +6,20 @@ chronological order. Do not edit or remove prior entries.
  
 ---
 
+## 2026-12-20 — fix/clear-error-messages
+
+### Changes
+
+**scripts/build_fixtures.sh** — Added error trap, prerequisite check for `cargo`, file existence check for `Cargo.toml`, and color-coded output (green for success, red for errors).
+
+**scripts/check_claims.sh** — Added error trap, prerequisite check for `grep`, and color-coded output (green for success, red for errors).
+
+**Why:** Both scripts used `set -euo pipefail` which exits on first error but provided no context about what failed or why. The error trap pinpoints the failing line number. Prerequisite checks give actionable messages when required tools are missing. Color-coded output makes success/failure immediately visible.
+
+**Test results:** Both scripts pass shellcheck (pre-existing SC2004/SC2016 warnings in check_claims.sh are unchanged from before this PR). `bash scripts/check_claims.sh` exits 0 on a correct repo.
+
+---
+
 ## 2026-09-20 — docs/readme-and-walkthrough (PR #1)
 
 ### Changes

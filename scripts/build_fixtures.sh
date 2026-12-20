@@ -77,6 +77,12 @@ echo "[build_fixtures] Repo root:    $REPO_ROOT"
 echo "[build_fixtures] Fixture dir:  $FIXTURE_DIR"
 echo "[build_fixtures] Toolchain:    $TOOLCHAIN"
 
+# Check that the manifest exists before attempting to build
+if [[ ! -f "$MANIFEST" ]]; then
+    printf '%bError: Cargo.toml not found at expected path: %s%b\n' "${RED}" "$MANIFEST" "${NC}" >&2
+    exit 1
+fi
+
 # Ensure the toolchain and wasm32 target are available.
 rustup install 1.88.0 2>/dev/null || true
 rustup target add wasm32v1-none --toolchain 1.88.0 2>/dev/null || true
@@ -114,4 +120,4 @@ sha256sum target_v1.wasm target_v2.wasm > SHA256SUMS
 echo "[build_fixtures] Wrote SHA256SUMS:"
 cat SHA256SUMS
 
-echo "[build_fixtures] Done."
+printf '%b[build_fixtures] Done.%b\n' "${GREEN}" "${NC}"

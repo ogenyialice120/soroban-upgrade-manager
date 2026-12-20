@@ -62,12 +62,12 @@ CLAIMS_FILE="$REPO_ROOT/docs/claims-audit.md"
 TEST_FILE="$REPO_ROOT/contracts/upgrade-manager/src/test.rs"
 
 if [[ ! -f "$CLAIMS_FILE" ]]; then
-    echo "ERROR: claims audit file not found: $CLAIMS_FILE"
+    printf '%bERROR: claims audit file not found: %s%b\n' "${RED}" "$CLAIMS_FILE" "${NC}" >&2
     exit 1
 fi
 
 if [[ ! -f "$TEST_FILE" ]]; then
-    echo "ERROR: test file not found: $TEST_FILE"
+    printf '%bERROR: test file not found: %s%b\n' "${RED}" "$TEST_FILE" "${NC}" >&2
     exit 1
 fi
 
@@ -123,7 +123,7 @@ while IFS= read -r line; do
             if [[ "$status" == *---* ]]; then
                 continue
             fi
-            echo "ERROR: Invalid status '$status' in row: $line"
+            printf '%bERROR: Invalid status '"'"'%s'"'"' in row: %s%b\n' "${RED}" "$status" "$line" "${NC}" >&2
             ERRORS=$((ERRORS + 1))
             continue
         fi
@@ -132,7 +132,7 @@ while IFS= read -r line; do
         # A VERIFIED row whose test column is N/A is not verifiable and must fail.
         if [[ "$status" == "VERIFIED" ]]; then
             if [[ "$test_name_raw" == "N/A"* ]]; then
-                echo "ERROR: VERIFIED row has N/A test column (not verifiable): $line"
+                printf '%bERROR: VERIFIED row has N/A test column (not verifiable): %s%b\n' "${RED}" "$line" "${NC}" >&2
                 ERRORS=$((ERRORS + 1))
                 continue
             fi
@@ -143,7 +143,7 @@ while IFS= read -r line; do
             test_names=$(echo "$test_name_raw" | grep -oP '`\Ktest_\w+(?=`)' || true)
 
             if [[ -z "$test_names" ]]; then
-                echo "ERROR: VERIFIED row has no test function name in backticks: $line"
+                printf '%bERROR: VERIFIED row has no test function name in backticks: %s%b\n' "${RED}" "$line" "${NC}" >&2
                 ERRORS=$((ERRORS + 1))
                 continue
             fi
@@ -155,7 +155,7 @@ while IFS= read -r line; do
                 fi
                 # Whole-word match: fn <name> in test.rs
                 if ! grep -qE "fn ${tname}\b" "$TEST_FILE"; then
-                    echo "ERROR: Test function '${tname}' not found in test.rs"
+                    printf '%bERROR: Test function '"'"'%s'"'"' not found in test.rs%b\n' "${RED}" "${tname}" "${NC}" >&2
                     ERRORS=$((ERRORS + 1))
                 fi
             done <<< "$test_names"
@@ -170,9 +170,9 @@ done < "$CLAIMS_FILE"
 
 if [[ "$ERRORS" -gt 0 ]]; then
     echo ""
-    echo "FAILED: $ERRORS error(s) found in claims audit."
+    printf '%bFAILED: %s error(s) found in claims audit.%b\n' "${RED}" "$ERRORS" "${NC}" >&2
     exit 1
 fi
 
-echo "OK: All claims audit checks passed."
+printf '%bOK: All claims audit checks passed.%b\n' "${GREEN}" "${NC}"
 exit 0

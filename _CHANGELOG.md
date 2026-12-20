@@ -546,6 +546,27 @@ The old README claimed "Rust 1.74+" — this was unverified and inaccurate (the 
 **Why:** WASM builds are not byte-identical across machines because build paths are embedded, so the old rebuild-and-git-diff check failed on GitHub runners. CI now only checks that committed fixtures match their recorded checksums.
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 68 passed, 0 failed. `sha256sum -c SHA256SUMS` → all OK. Other CI steps reviewed; no additional runner-breaking issues found.
+
+---
+
+## 2026-12-01 — test/fixture-sha256sums-verify-72 (Issue #72)
+
+### Changes
+
+**contracts/upgrade-manager/Cargo.toml** — Added `sha2 = "0.10.9"` as a dev-dependency.
+
+**contracts/upgrade-manager/src/test.rs** — Added `test_fixture_sha256sums_match` and the `fixture_hex_digest` helper function.
+
+- `test_fixture_sha256sums_match` loads `target_v1.wasm`, `target_v2.wasm`, and `SHA256SUMS` via `include_bytes!` at compile time. It parses each `<hash>  <filename>` line from the sums file, computes `sha2::Sha256::digest` over the corresponding WASM bytes, and asserts the recorded hex string matches the computed digest. It also asserts exactly two entries are present.
+- `fixture_hex_digest` is a private helper that encodes a byte slice as a lowercase hex `std::string::String`, using the fully-qualified type to avoid shadowing by `soroban_sdk::String`.
+
+**Why:** CI already verifies checksums with `sha256sum -c SHA256SUMS`, but nothing inside the Rust test suite confirmed this invariant. If the fixture WASMs drift from their recorded hashes (e.g. accidental overwrite, re-build with a different toolchain), CI's sha256sum step catches it, but the Rust tests did not. The new test ensures that the same invariant is exercised during `cargo test --workspace` and surfaces fixture drift as a named, targeted test failure.
+
+**BREAKING:** None.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 93 passed, 0 failed.
+
+Closes #72
 ## 2026-10-30 — docs/testnet-verification
 
 ### Changes
@@ -698,19 +719,602 @@ contract source or test changes.)
 
 ---
 
-## 2026-12-20 — feature/upload-wasm-script
+## 2026-10-31 — docs/mermaid-lifecycle-diagram (issue #81)
 
 ### Changes
 
-**scripts/upload_wasm.sh** (new file) — Script to upload a WASM file to the Stellar network and print the returned hash.
+**README.md** — replaced ASCII-art lifecycle diagram with a Mermaid
+`stateDiagram-v2` diagram under "Proposal Lifecycle".
 
-Accepts `--wasm` (path), `--source` (key name), `--network`, and `--help`. Validates all required arguments and that the WASM file exists before calling `stellar contract upload`. Captures and prints the returned hash so it can be used in shell variable assignment:
+The diagram includes all five `ProposalStatus` variants defined in
+`contracts/upgrade-manager/src/types.rs`:
+- `Active` — created by `propose_upgrade()`; self-loop for `vote()` calls
+- `Queued` — set by `finalize()` when quorum and threshold are met
+- `Defeated` — set by `finalize()` when quorum or threshold not met
+- `Executed` — set by `execute()` after timelock expires
+- `Cancelled` — set by `cancel()` (admin only, from Active or Queued)
 
-```
-V2_HASH=$(bash scripts/upload_wasm.sh --wasm target_v2.wasm --source alice --network testnet)
-```
+Each transition is annotated with the function name and the governing
+condition (e.g., `finalize(): voting ended AND quorum + threshold met`).
+The surrounding prose explaining the two-window design (voting period vs
+timelock) is preserved unchanged.
 
-**Why:** README "How to reproduce" step 8 shows manually running `stellar contract upload` and capturing the hash. This script wraps that step with argument validation and a `--help` message, reducing the chance of errors when uploading a WASM before proposing an upgrade.
+**Why:** The ASCII-art diagram does not render on GitHub (it displays as plain
+text without alignment). A `stateDiagram-v2` block renders as an interactive
+diagram in GitHub's Markdown preview, is easier to read at a glance, and is
+easier to maintain when new states are added.
 
-**Test results:** Script passes shellcheck. `--help` prints usage. Missing arguments and missing files produce descriptive error messages.
+**BREAKING:** None. README change only; no contract source changes.
 
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2026-11-21 — docs/release-process-94 (Issue #94)
+
+### Changes
+
+**docs/release-process.md** — New file. Documents the full release process for the upgrade-manager contract.
+
+Covers:
+- Tag format (`v*`, e.g. `v1.0.0`) matching the `release.yml` workflow trigger.
+- Step-by-step instructions for creating a release (tag and push).
+- What CI does: checkout, install Rust 1.88.0 + `wasm32v1-none` via `dtolnay/rust-toolchain@stable`, cache dependencies, `cargo build --target wasm32v1-none --release`, `sha256sum`, `softprops/action-gh-release@v2`.
+- Artifacts produced: `soroban_upgrade_manager.wasm` and `soroban_upgrade_manager.wasm.sha256`.
+- Verification step: `sha256sum soroban_upgrade_manager.wasm` must match the hash in the release body.
+- Deployment from a release: `stellar contract deploy --wasm soroban_upgrade_manager.wasm --source <ADMIN_KEY> --network <NETWORK>` followed by `initialize`.
+- Version numbering rationale (semver, unaudited pre-1.0.0).
+
+Every step matches `.github/workflows/release.yml` exactly: toolchain `1.88.0`, target `wasm32v1-none`, action `softprops/action-gh-release@v2`, artifact paths, and SHA-256 computation command.
+
+**Why:** The repository had a release workflow but no document explaining the release process, the tag format, what CI produces, or how to verify or deploy from a release. Contributors and users had to read the workflow YAML to understand how releases work.
+
+**BREAKING:** None. New documentation file only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+
+---
+
+## 2026-11-21 — docs/checks-effects-interactions-95 (Issue #95)
+
+### Changes
+
+**docs/checks-effects-interactions.md** — New file. Documents the checks-effects-interactions (CEI) pattern as applied in `execute()`.
+
+Covers:
+- Definition of the three phases: checks, effects, interactions.
+- The exact code in `execute()` where the pattern is applied, with inline annotations.
+- What would go wrong without it: double-execution via re-entrancy and the relationship between CEI and Soroban's transaction atomicity.
+- How Soroban's all-or-nothing atomicity makes the rollback automatic when `invoke_upgrade` fails.
+- Reference to `test_failed_upgrade_leaves_proposal_queued` as the verification test, with the key assertions quoted.
+- A summary table mapping each phase to the specific line in `execute()`.
+
+**Why:** The `execute()` function applies CEI in a subtle but critical way — it writes `ProposalStatus::Executed` and calls `save_proposal` before the cross-contract `invoke_upgrade` call. Without this ordering, a re-entrant call or a partial-failure scenario could leave the contract in an inconsistent state. The pattern and its rationale were undocumented, making it easy for a contributor to reorder the lines without realising the security consequence.
+
+**BREAKING:** None. New documentation file only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2026-07-11 — docs/glossary-79 (Issue #79)
+
+### Changes
+
+**docs/glossary.md** — New file. Governance glossary covering every term used
+in the upgrade manager.
+
+Defined terms (grouped by theme):
+
+- **Proposal lifecycle:** Proposal, Proposer, Voter, Voting Period, Timelock Delay,
+  Cross-Contract Invocation, WASM Hash, Upgrade.
+- **Governance parameters:** Quorum, Approval Threshold, Config Snapshot.
+- **Proposal statuses:** Active, Queued, Defeated, Executed, Cancelled.
+- **Storage concepts:** Instance Storage, Persistent Storage, TTL.
+- **Security patterns:** Checks-Effects-Interactions.
+
+Each entry gives: a plain definition, the term's specific meaning in this
+project, and the exact file and symbol where it is defined or enforced (e.g.,
+`ProposalStatus::Queued` in `contracts/upgrade-manager/src/types.rs`,
+`finalize_voting()` in `contracts/upgrade-manager/src/governance.rs`).
+
+A "See Also" section links to the main reference files:
+`types.rs`, `governance.rs`, `lib.rs`, `timelock.rs`,
+`docs/checks-effects-interactions.md`, `docs/storage-layout.md`,
+`docs/wasm-compatibility.md`, and `docs/walkthrough.md`.
+
+**Why:** The codebase uses a consistent set of governance terms (quorum,
+approval threshold, config snapshot, timelock delay, checks-effects-interactions,
+etc.) but had no single reference defining them. New contributors and auditors
+had to piece together meaning from inline doc comments scattered across four
+source files. The glossary provides one definitive place that cross-references
+every term back to the code where it is enforced.
+
+**BREAKING:** None. New documentation file only; no contract source changes.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2026-11-22 — feat/admin-target-133 (Issue #133)
+
+### Changes
+
+**contracts/admin-target/** — New workspace member. An example target contract with
+its own admin role separate from the upgrade manager, demonstrating a realistic
+multi-role security model.
+
+- `__constructor(env, manager, admin)` — stores both roles as separate instance
+  storage keys (`symbol_short!("manager")`, `symbol_short!("admin")`) atomically
+  at deploy time.
+- `admin_action(env)` — requires `admin.require_auth()`; increments and returns
+  the admin-call counter. Example of an admin-only operational function.
+- `upgrade(env, new_wasm_hash)` — requires `manager.require_auth()` (NOT the
+  admin), then `env.deployer().update_current_contract_wasm`.
+- `get_manager()`, `get_admin()`, `get_admin_calls()`, `version()` — read-only
+  lookups. `version()` returns 2 when built with the `v2` feature flag.
+- Tests prove role separation both ways:
+  - `test_admin_action_with_manager_auth_fails` — the manager cannot run the
+    admin-only function.
+  - `test_upgrade_with_admin_auth_fails` — the admin cannot trigger an upgrade.
+  - Success paths verified with selective `env.mock_auths` (manager-mocked
+    upgrade to a real v2 WASM; admin-mocked `admin_action`).
+
+**Cargo.toml / Cargo.lock** — added `contracts/admin-target` to workspace members.
+
+**Why:** No existing example target had its own admin role distinct from the
+manager. A target that keeps day-to-day operations under a local admin while
+delegating upgrade authority to the manager demonstrates the intended
+multi-role pattern for consumers of the upgrade manager. Auth is mocked
+selectively (single address, exact contract + function + args) rather than
+`mock_all_auths`, so each `require_auth()` failure is attributable to the
+correct role.
+
+**BREAKING:** None. New contract only; no existing contracts were modified.
+
+**Test results:** `cargo fmt --all -- --check` OK;
+`cargo clippy --workspace --all-targets -- -D warnings` OK;
+`cargo test --workspace` → 98 passed, 0 failed.
+
+
+## 2026-11-22 — feature/migration-target (Issue #131)
+
+### Changes
+
+**contracts/migration-target/** — New workspace member. An example target
+contract that demonstrates **storage migration during an upgrade**: the value
+stored under the v1 key `old_key` is moved to the v2 key `new_key` inside
+`upgrade()`, before the WASM is replaced.
+
+- `__constructor(env, manager)` — stores the manager address atomically at
+  deploy time (no front-running window).
+- v1 (default, no features):
+  - `set_value(env, value: u32)` — stores the value under `old_key`.
+  - `get_value(env) -> u32` — reads `old_key` (`0` if unset).
+  - `version()` — returns `1`.
+- v2 (`--features v2`):
+  - `get_value(env) -> u32` — reads `new_key` (`0` if unset); the value
+    arrives via the migration in `upgrade()`. v2 does not expose `set_value`.
+  - `version()` — returns `2`.
+- `upgrade(env, new_wasm_hash)` — shared by both versions:
+  1. loads the stored manager and calls `manager.require_auth()`;
+  2. migrates `old_key` -> `new_key` (copies the value, then removes
+     `old_key`; idempotent — a no-op when `old_key` is already absent);
+  3. calls `env.deployer().update_current_contract_wasm(new_wasm_hash)`.
+
+**Approach chosen (documented in the contract's module docs and the walkthrough
+storage-layout note):** the migration runs in the **old** contract's
+`upgrade()` before the WASM swap — the issue hint's primary recommendation.
+`update_current_contract_wasm` swaps the code in place and preserves storage,
+but the old code is what executes during `upgrade()`, so the old layout must
+be migrated before the new code takes over. The v2 code can then assume
+`new_key` is authoritative from its first call. (The alternative — lazy
+migration on the new code's first call — was rejected so the new code never
+has to understand the old layout.)
+
+**contracts/migration-target/src/lib.rs (test)** —
+`test_storage_migrates_old_key_to_new_key_on_upgrade` deploys v1, stores `42`
+under `old_key`, upgrades to the real v2 WASM (built at runtime via
+`cargo build --features v2 --target wasm32v1-none --release`, same approach as
+`counter-target`/`admin-target`), then asserts the value is `42` under
+`new_key` after the upgrade (and that `version()` flips 1 -> 2). The test is
+gated to the v1 build (`#[cfg(all(test, not(feature = "v2")))]`) because it
+deploys v1 and calls the v1-only `set_value`; the v2 build therefore stays
+clippy-clean (`cargo clippy -p migration-target --all-targets --features v2`
+passes).
+
+**Cargo.toml / Cargo.lock** — added `contracts/migration-target` to workspace
+members.
+
+**docs/walkthrough.md** — extended the "Storage layout note" with a pointer
+to `contracts/migration-target/` as the worked example for renaming/
+restructuring an existing key (migration in the old contract's `upgrade()`
+before the WASM swap).
+
+**Why:** No example target demonstrated storage migration during an upgrade.
+The existing targets prove storage is *preserved* (same key, same layout),
+but none show how to safely change a storage key across an upgrade — the risk
+the walkthrough's storage-layout note warns about. A target that reads the old
+format, writes the new format in `upgrade()`, then hands off to the new code
+fills that gap and documents the correct, hint-recommended approach.
+
+**BREAKING:** None. New contract only; no existing contracts or the manager
+were modified.
+
+**Test results:** `cargo fmt --all -- --check` OK;
+`cargo clippy --workspace --all-targets -- -D warnings` OK;
+`cargo test --workspace` → 102 passed, 0 failed
+(includes the new `test_storage_migrates_old_key_to_new_key_on_upgrade`).
+
+## 2026-12-01 — test/update-config-queued-executable-at-70 (Issue #70)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Added `test_update_config_does_not_affect_queued_executable_at`.
+
+The test creates a proposal, casts three YES votes (meeting quorum=3 and threshold=51), advances past the voting period, and calls `finalize()` to move the proposal to `Queued`. It records `executable_at` from `get_proposal`, then calls `update_config` with `timelock_delay=1_000` (the setup default is `17_280`). It then reads the proposal again and asserts `executable_at` is unchanged.
+
+**Why:** `executable_at` is computed at `finalize_voting` time as `current_ledger + snap_timelock_delay`, where `snap_timelock_delay` is the timelock delay snapshotted at proposal creation. The global `Config` is entirely separate from proposal storage. No existing test verified that `update_config` cannot retroactively alter an already-queued proposal's execution window. If the contract were accidentally changed to look up the global config instead of the snapshot, `executable_at` would shift, allowing the execution window to be manipulated after votes are cast. The new test pins this invariant.
+
+**BREAKING:** None. Test-only change.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 93 passed, 0 failed.
+
+Closes #70
+
+## 2026-11-22 — test/get-proposal-empty-state-66 (Issue #66)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Added `test_get_proposal_empty_state`.
+
+The test calls `setup()` to initialize the contract (voting_period=100, timelock_delay=17_280, quorum=3, threshold=51), then immediately calls `client.try_get_proposal(&0u64)` without creating any proposals. It asserts the result matches `Err(Ok(Error::ProposalNotFound))` using `matches!`, because `Proposal` does not implement `PartialEq` (which rules out `assert_eq!` on the full `Result`).
+
+**Why:** `load_proposal` in `governance.rs` returns `Error::ProposalNotFound` when `DataKey::Proposal(id)` is absent from persistent storage. On a fresh contract, no proposals exist, so ID 0 must be absent. No prior test exercised this specific code path — the existing `test_vote_on_unknown_proposal_fails` passes an arbitrary ID of 999, but only after the contract has been used. This new test isolates the empty-state edge case that the issue explicitly requires, following the `test_get_config_not_initialized_fails` pattern for read-only getters that should fail.
+
+**BREAKING:** None. Test-only change; no contract source files were modified.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 96 passed, 0 failed.
+
+Closes #66
+
+---
+
+## 2025-01-23 — docs/dependency-policy-205 (Issue #205)
+
+### Changes
+
+**docs/dependency-policy.md** — New file. Dependency review policy.
+
+Documents:
+- Criteria for adding new dependencies (actively maintained, no known CVEs, minimal transitive deps, MIT/Apache-2.0 license).
+- Review process: maintainer reviews all dependency additions in PRs; new deps must be justified in the PR description.
+- How to check: `cargo audit` for known CVEs, crates.io for maintenance signals.
+- References the cargo-deny/cargo-audit CI tracking issue.
+
+Notes that `soroban-sdk` (the only runtime dependency, maintained by Stellar) meets all criteria. Dev-only dependencies are held to the same standard.
+
+**Why:** No dependency review policy existed. Without one, contributors have no guidance on what criteria a new dependency must meet before being added.
+
+**BREAKING:** None.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #205
+
+---
+
+## 2026-11-22 — design/veto-window-112 (Issue #112)
+
+### Changes
+
+**DESIGN-veto-window.md** — New design document for the optional veto window feature.
+
+### Changes detail
+
+Documents the full design for making the admin's power to cancel a `Queued` proposal time-bounded when deployers opt in:
+
+- **New `Config` field:** `veto_enabled: bool`. Defaults to `false` (no behaviour change for existing deployments).
+- **New error:** `VetoWindowClosed = 26` — returned when the admin calls `cancel` on a `Queued` proposal after `executable_at` while `veto_enabled = true`.
+- **Change to `cancel_proposal`:** A single guard: if the proposal is `Queued`, `veto_enabled` is `true`, and `current_ledger >= executable_at`, return `VetoWindowClosed`. Active proposals remain cancellable at any time.
+- **No new status variant:** `Cancelled` is reused. Adding a `Vetoed` variant would be a breaking `#[contracttype]` schema change and require updates at every `match` site.
+- **No new `DataKey`:** `veto_enabled` is part of `Config` stored under `DataKey::Config`.
+- **Snapshot behaviour:** `veto_enabled` is not snapshotted into proposals — it is an admin permission flag, not a voting outcome, and live-config reads are appropriate.
+- **Boundary:** At exactly `executable_at`, the veto window is closed and `execute` becomes available simultaneously (no gap or overlap).
+- **Tests listed:** 8 tests covering enabled/disabled states, boundary conditions, Active-proposal interaction, execute after window closes, `update_config` toggling, and that `ProposalFinalized` takes precedence over `VetoWindowClosed`.
+
+**Why:** The existing admin cancel power has no time bound on `Queued` proposals. A deployer who wants a stronger governance guarantee — that a proposal approved by quorum vote will execute unless the admin intervenes *during* the timelock — has no mechanism to enforce this. The `veto_enabled` flag makes the veto window explicit and optional, reducing admin power for those who want it, while preserving current behaviour for deployments that do not set the flag.
+
+**BREAKING:** None. Design document only; no contract code is written until a maintainer approves.
+
+**Test results:** N/A — design document only. No contract source or test changes. `bash scripts/check_claims.sh` → OK.
+
+Closes #112
+
+---
+
+## 2026-11-23 — docs/clarify-wording-103 (Issue #103)
+
+### Changes
+
+A review of every documentation file (README.md, docs/walkthrough.md,
+docs/claims-audit.md, CONTRIBUTING.md, SECURITY.md) and every doc comment in
+`contracts/upgrade-manager/src/*.rs` and `contracts/example-target/src/lib.rs`
+turned up no remaining "token holders", no non-existent default, and no use of
+"timelock" to mean the voting period — those were already corrected and are
+recorded in the "REWORDED/REMOVED Claims" table in docs/claims-audit.md. The
+remaining imprecisions were CLI examples whose required parameters did not
+match the actual contract signatures, so they would fail when copied verbatim.
+
+**docs/walkthrough.md** — three fixes:
+
+1. **Step 4 `initialize` command** — added the missing `--proposal_min_interval 0`
+   argument. `initialize` requires all six governance parameters
+   (`voting_period`, `timelock_delay`, `quorum`, `approval_threshold_pct`,
+   `proposal_min_interval`); the command previously listed only five. Added a
+   matching `proposal_min_interval` row to the configuration table.
+2. **Step 4 configuration table note** — changed "All parameters must be >= 1
+   (`approval_threshold_pct` must be 1–100)." to also state that
+   `proposal_min_interval` may be `0` to disable the rate limit, matching the
+   constraint enforced by `validate_config` (which only checks `> 0` for the
+   other four parameters).
+3. **Step 5 `propose_upgrade` command** — added the missing `--title` and
+   `--metadata_hash` arguments. `propose_upgrade` requires seven parameters
+   including `title: String` and `metadata_hash: BytesN<32>`; the command
+   previously omitted both. Added a note that 64 hex zeros are the correct
+   `--metadata_hash` value when there is no off-chain metadata.
+
+**README.md** — two fixes:
+
+4. **Usage § "Propose an upgrade"** — same fix as walkthrough item 3: added the
+   missing `--title` and `--metadata_hash` arguments, plus a note on the zero
+   `metadata_hash`.
+5. **"How to reproduce this run" step 9** — same fix: added `--title` and
+   `--metadata_hash` to the `propose_upgrade` command in the testnet
+   reproduction steps.
+
+### Why
+
+All five fixes correct CLI examples that contradict the code because required
+function parameters were omitted. The contract function signatures are
+unchanged; only the documented commands were incomplete. No contract logic,
+tests, or doc comments were altered (no `.rs` files were changed), so the
+fixes are documentation-only. The other docs and all source doc comments were
+reviewed and found to be accurate; in particular, "token holders", the
+non-existent default timelock, and "timelock" used for the voting period were
+already corrected in earlier entries and do not recur.
+
+### Test results
+
+`bash scripts/check_claims.sh` → OK. `cargo fmt --all -- --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` are unaffected (no
+Rust source files were changed).
+
+Closes #103
+
+---
+
+## 2026-11-24 — docs/ledger-time-87 (Issue #87)
+
+### Changes
+
+**docs/ledger-time.md** — new file.
+
+Explains that Stellar ledgers close approximately every 5 seconds but that
+this is not guaranteed (the Stellar protocol targets 5–7 seconds). Provides a
+conversion table: 1 ledger ≈ 5 s, 720 ≈ 1 h, 17 280 ≈ 24 h, 120 960 ≈ 7 d.
+Explains that `voting_ends_at` and `executable_at` are ledger sequence numbers,
+not Unix timestamps, and that all timing in this contract is therefore
+approximate. Notes the TTL constants in `types.rs` as further examples of the
+same approximation. Includes practical guidance on choosing values with a
+safety buffer.
+
+### Why
+
+The README and walkthrough both mention the 5 s/ledger figure without
+explaining what it means in practice or that ledger timing is variable. Users
+setting `voting_period` and `timelock_delay` needed a single page to
+understand what these values mean in wall-clock terms and why the mapping is
+approximate.
+
+### Test results
+
+`bash scripts/check_claims.sh` → OK. No Rust source files were changed.
+
+Closes #87
+
+---
+
+## 2025-01-27 — test/example-target-second-constructor-fails-71 (Issue #71)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Added `test_example_target_second_constructor_fails`.
+
+The test deploys `ExampleTarget` via `env.register(ExampleTarget, (manager_id,))`,
+confirms `get_manager()` and `version()` return expected values, then attempts to
+invoke `__constructor` again via `env.try_invoke_contract` with a new manager
+address and asserts the result is an error. The Soroban host prevents re-invoking
+the constructor after deployment, so the second call fails at the host level.
+
+**Why:** The `example-target` doc comment states "The constructor is called
+**atomically** during deployment and cannot be called again." No test verified
+this invariant. The new test proves the host enforces it in the mock environment.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace
+--all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
+
+Closes #71
+
+## 2025-07-14 — test/execute-with-budget-consuming-target-65
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `budget_consuming_target_contract` sub-module: a helper contract whose `upgrade()` performs 8 storage writes and 8 storage reads before calling `update_current_contract_wasm`, simulating a migration-heavy upgrade.
+- Added `test_execute_with_budget_consuming_target`: runs the full governance flow (initialize → propose → vote × 3 → advance past voting → finalize → advance past timelock → execute) against the budget-consuming target and asserts the proposal transitions to `Executed`.
+
+**Why:** No test verified that `execute()` succeeds when the target's `upgrade()` performs significant work before calling `update_current_contract_wasm`. This is important for production contracts that do storage migration before swapping WASM.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes.
+
+Closes #65
+
+---
+
+## 2026-11-24 — test/get-proposal-unknown-id-57
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_get_proposal_unknown_id_fails`: initializes the contract via `setup()` with no proposals created, calls `client.try_get_proposal(&999u64)`, and asserts the result matches `Err(Ok(Error::ProposalNotFound))`.
+
+**Why:** `get_proposal` delegates to `load_proposal` in `governance.rs`, which returns `Error::ProposalNotFound` when `DataKey::Proposal(id)` is absent. Previously only `get_proposal(0)` (empty state) and `vote` on ID `999` were tested; this directly verifies `get_proposal` returns `Error::ProposalNotFound` for an arbitrary unknown ID.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 125 passed (115 in `soroban-upgrade-manager`), 0 failed; `wasm32v1-none` release build clean; `scripts/check_claims.sh` passed; fixture `SHA256SUMS` OK.
+
+Closes #57
+
+---
+
+## 2026-11-24 — test/execute-at-exactly-executable-at-51
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_execute_at_exactly_executable_at_succeeds`: initializes with `voting_period=100`, `timelock_delay=100`, quorum 3; proposes an upgrade of a `MockTarget`, casts 3 yes votes, advances past voting, finalizes, reads `executable_at` from `get_proposal` (asserting it is the finalize ledger + 100), sets the ledger sequence to exactly `executable_at` (not one beyond), calls `execute` and asserts the proposal is `Executed`.
+
+**Why:** `assert_timelock_passed` in `timelock.rs` rejects only `sequence < executable_at`, so the ledger equal to `executable_at` is the first one where execution is allowed. The suite tested `executable_at - 1` (fails) and `executable_at + 1` (succeeds), but not the boundary itself. Checked by mutation: changing the condition to `<=` makes the new test fail while `test_execute_one_ledger_before_executable_at_fails` still passes, so that off-by-one was previously undetected. No non-test code changed.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 128 passed (118 in `soroban-upgrade-manager`), 0 failed; `scripts/check_claims.sh` passed. From the workspace root, `cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml` succeeded. From `contracts/upgrade-manager/tests/fixtures/`, `shasum -a 256 -c SHA256SUMS` verified both `target_v1.wasm` and `target_v2.wasm`.
+
+Closes #51
+
+---
+
+## 2026-11-24 — test/event-vote-cast-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_proposal_created_data`: calls `propose_upgrade` with distinct `proposer`, `target`, and non-zero `new_wasm_hash`, locates the `("proposal", "created")` event via `event_data`, decodes its `(u64, Address, Address, BytesN<32>)` payload with `TryFromVal`, and asserts each field matches the values passed to `propose_upgrade`.
+- Fixed a compile error in the existing `event_data` helper (`(*data).clone()` → `data`, since `soroban_sdk::Val` is yielded by value from `env.events().all().iter()`).
+
+**Why:** `test_event_proposal_created` only checked that at least one event with topics `("proposal", "created")` was emitted, without verifying the payload tuple `(id, proposer, target, new_wasm_hash)`. A silent regression in the event data would go undetected.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `test::tests::test_event_proposal_created_data` passes (`120 passed` in `soroban-upgrade-manager`).
+
+---
+
+## 2026-11-25 — test/event-finalized-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_finalized_queued_data`: creates a proposal, casts 3 yes votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Queued)`.
+- Added `test_event_finalized_defeated_data`: creates a proposal, casts 3 no votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Defeated)`.
+
+**Why:** `test_event_finalized` only checked that at least one `("proposal", "finalized")` event was emitted without verifying the `(proposal_id, status)` payload. These tests verify both passing (`Queued`) and failing (`Defeated`) payload data.
+
+**Test results:** `cargo fmt --all -- --check` clean (local `cargo clippy` / `cargo test` blocked by offline DNS to `static.crates.io`; verified via CI).
+
+---
+
+## 2026-11-25 — test/minimum-voting-period-and-timelock
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_minimum_voting_period_and_timelock_full_lifecycle`: initializes with minimum valid timing config (`voting_period=1`, `timelock_delay=1`, `quorum=1`, `approval_threshold_pct=51`, `cooldown=0`), proposes an upgrade of `MockTarget` at ledger 0 (`created_at=0`, `voting_ends_at=1`), votes YES at ledger 0, advances to ledger 1 (`== voting_ends_at`) and confirms another YES vote is still accepted, advances to ledger 2 (`> voting_ends_at`) and finalizes to `Queued` (`executable_at=3`), confirms `execute` at ledger 2 fails with `Error::TimelockNotExpired`, and advances to ledger 3 (`== executable_at`) where `execute` succeeds and transitions the proposal to `Executed`.
+
+**Why:** The minimum legal values for `voting_period` and `timelock_delay` are both 1 ledger, and no test previously exercised the full propose → vote → finalize → execute lifecycle at these minimum boundaries. Off-by-one regressions in `<=`, `>`, `<`, or `>=` checks can manifest specifically at minimum values. No non-test code was changed.
+
+**Test results:** `cargo fmt --all -- --check` clean.
+
+## 2026-12-17 — feature/dependabot-config (PR closes #157)
+
+### Changes
+
+**.github/dependabot.yml** — New file. Dependabot configuration with two entries: `cargo` at directory `/` (the workspace root, which covers all six workspace members via the shared `Cargo.toml`) checking weekly on Mondays at 06:00 UTC, with a `soroban` group that batches all `soroban-*` crate updates into a single PR; `github-actions` at directory `/` also checking weekly on Mondays to keep workflow action versions current. `open-pull-requests-limit: 10` for each ecosystem.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** The repo had no dependabot configuration. Without it, `soroban-sdk = "22.0.11"` and other dependencies accumulate unnoticed updates. Setting `directory: /` for the cargo ecosystem covers all workspace members in one entry because Cargo resolves the entire workspace from the root `Cargo.toml`. Grouping `soroban-*` updates reduces PR noise when the SDK bumps multiple companion crates at once.
+
+**BREAKING:** None.
+
+**Test results:** N/A — configuration file only; no code changes. Config syntax follows the official Dependabot schema (version 2).
+
+---
+
+## 2025-01-27 — feature/env-file-config (closes #172)
+
+### Changes
+
+**.env.example** (new file)
+- Documents five variables: `MANAGER_ID`, `TARGET_ID`, `NETWORK`, `SOURCE_KEY`, `VOTER_KEY`.
+- Each variable includes an inline comment explaining its purpose.
+- Committed as a template; the actual `.env` file is never committed.
+
+**scripts/common.sh** (new file)
+- Locates the repo root relative to the script's own directory.
+- Sources `.env` from the repo root if that file exists.
+- Applies `testnet` as the default for `NETWORK`; all other variables default to empty.
+- Exports all five variables so child processes inherit them.
+- Scripts source this with `source "$(dirname "$0")/common.sh"`.
+
+**.gitignore**
+- Added `.env` entry so the populated env file is never accidentally committed.
+
+**Why:** Every wrapper script needed `--manager`, `--network`, and `--source` passed on every invocation. Without a shared config file, users had to repeat the same long values on every command. The `.env` / `common.sh` pattern is the standard bash approach: set once, source everywhere, and keep secrets out of version control.
+
+**BREAKING:** None — no existing scripts were modified.
+
+**Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
+
+## 2026-12-19 — scripts/vote-wrapper-166 (Issue #166)
+
+### Changes
+
+**scripts/vote.sh** — New executable wrapper script around
+`stellar contract invoke ... -- vote`.
+
+- Accepts `--manager`, `--source` (CLI key name that signs), `--network`
+  (default `testnet`), `--voter`, `--proposal-id`, and `--approve true|false`,
+  plus `--opt=value` forms and `-h/--help`.
+- Validates required options, rejects non-boolean `--approve` values and
+  non-numeric proposal IDs before invoking the CLI.
+- Checks that the `stellar` binary is installed.
+- Invokes the contract exactly as documented in README.md Usage section 3:
+  `vote --voter <ADDR> --proposal_id <ID> --approve <BOOL>`.
+- Prints a success line, or the CLI error output followed by a human-readable
+  hint for known contract errors (`ProposalNotFound`, `VotingClosed`,
+  `VotingPeriodEnded`/`VotingStillActive`, `AlreadyVoted`, `HasDelegated`,
+  `NotInitialized`).
+
+**Why:** Voting requires the caller to sign with the voter's key and pass the
+exact argument names expected by `vote(voter, proposal_id, approve)`. The raw
+invoke command is long and easy to get wrong (wrong flag name, missing
+`--source`, `--approve` given as `yes`). The wrapper centralizes the correct
+invocation, validates inputs up front, and turns contract error codes into
+plain-language hints so a voter can self-diagnose failures such as double
+voting or voting after the window closed.
+
+**BREAKING:** None. New script only; no existing scripts or contract sources
+were modified.
+
+**Test results:** `bash scripts/vote.sh --help` prints usage and exits 0;
+missing/invalid options (`--proposal-id x`, `--approve maybe`, absent
+required flags) exit non-zero with an ERROR line; `stellar`-missing path
+exits non-zero with the install hint; `bash -n scripts/vote.sh` clean;
+`shellcheck scripts/vote.sh` clean. No Rust files were
+touched. For the record, on this branch `cargo fmt --all -- --check` passes,
+while `cargo clippy ... -D warnings` and `cargo test --workspace` fail for
+pre-existing reasons in `contracts/upgrade-manager/src/test.rs` on `main`:
+`proptest` is referenced (test.rs:4400, 4427, 4560) but absent from
+dev-dependencies, a `Config` initializer (test.rs:4415) omits the required
+`proposal_min_interval` field, and two imports (test.rs:4398-4399) are unused.
+Fixing those is out of scope for this PR.
+
+Closes #166

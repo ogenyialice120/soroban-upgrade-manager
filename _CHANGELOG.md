@@ -638,13 +638,14 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 - Validates all required env vars and prints clear messages if any are missing.
 - Loads the source account, builds an `invokeHostFunction` transaction, simulates it before submitting (so errors like `VotingStillActive` surface without spending fees), then signs, submits, and polls for confirmation.
 - Decodes the `ProposalStatus` return value and prints `Queued` or `Defeated` with a follow-up hint.
-- Includes an `ERROR_MESSAGES` decoder that maps all contract error codes (1–19) to human-readable explanations, applied to both simulation failures and transaction failures.
+- Includes an `ERROR_MESSAGES` decoder that maps all contract error codes (1–19, including code 8 `ProposalDefeated`) to human-readable explanations, applied to both simulation failures and transaction failures.
+- Decodes the `ProposalStatus` return value defensively: handles the SDK returning an ScVal, a base64 XDR string, or a native value (Soroban enums decode as an array whose first element is the variant symbol).
 
 **Why:** No client example showed how to call `finalize` from JavaScript. The script completes the client-side governance lifecycle and gives contributors a runnable testnet example. `finalize` requires no special auth but does need a signer to pay fees, which the script handles.
 
 **BREAKING:** None. New file only.
 
-**Test results:** `bash scripts/check_claims.sh` → OK (no test.rs changes).
+**Test results:** `node --check client/node-scripts/finalize.js` passes; `bash scripts/check_claims.sh` → OK (no test.rs changes); error-code table verified against `README.md` Error Codes section and the `Error` enum in `contracts/upgrade-manager/src/types.rs`. `cargo` was not available in this environment, so no Rust commands were run — no contract source files were touched.
 
 ---
 

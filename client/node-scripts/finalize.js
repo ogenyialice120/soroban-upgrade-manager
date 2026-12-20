@@ -63,6 +63,7 @@ const ERROR_MESSAGES = {
   5: "AlreadyVoted — this address has already voted on the proposal",
   6: "NotQueued — proposal is not in the Queued state",
   7: "TimelockNotExpired — timelock has not yet elapsed",
+  8: "ProposalDefeated — never returned; finalize returns ProposalStatus::Defeated as a success value instead",
   9: "DescriptionTooLong — description exceeds 256 bytes",
   10: "InvalidThreshold — approval_threshold_pct must be 1–100",
   11: "InvalidTimelockDelay — timelock_delay must be >= 1",
@@ -248,16 +249,28 @@ async function main() {
   }
 
   // --- Decode the return value (ProposalStatus: Queued or Defeated) ---
-  const returnVal = txResult.returnValue;
-  let statusStr = "(unknown)";
-  if (returnVal) {
+  // Depending on the SDK version, txResult.returnValue is either an ScVal
+  // object or its base64 XDR string. ProposalStatus is a Soroban enum, which
+  // encodes as a Vec whose first element is the variant symbol ("Queued" or
+  // "Defeated"). scValToNative therefore yields an array like ["Queued"].
+  let scVal = txResult.returnValue;
+  if (typeof scVal === "string") {
     try {
-      const native = scValToNative(returnVal);
-      // ProposalStatus is a contracttype enum; scValToNative returns the variant name
-      // as a string when the SDK knows the type, or an object otherwise.
+      scVal = xdr.ScVal.fromXDR(scVal, "base64");
+    } catch (_) {
+      scVal = undefined;
+    }
+  }
+
+  let statusStr = "(unknown)";
+  if (scVal) {
+    try {
+      const native = scValToNative(scVal);
       if (typeof native === "string") {
         statusStr = native;
-      } else if (typeof native === "object" && native !== null) {
+      } else if (Array.isArray(native) && typeof native[0] === "string") {
+        statusStr = native[0];
+      } else if (native && typeof native === "object") {
         // Enum variant may surface as { Queued: undefined } or similar
         statusStr = Object.keys(native)[0] ?? JSON.stringify(native);
       } else {
@@ -265,16 +278,15 @@ async function main() {
       }
     } catch (_) {
       // Fall back to raw XDR inspection for Soroban enum types
-      if (returnVal.switch().name === "scvVec") {
-        const vec = returnVal.vec();
-        if (vec && vec.length > 0) {
-          statusStr = vec[0].sym?.() ?? "(unknown)";
+      try {
+        if (scVal.switch().name === "scvVec") {
+          const vec = scVal.vec();
+          if (vec && vec.length > 0 && typeof vec[0].sym === "function") {
+            statusStr = vec[0].sym();
+          }
         }
-      } else if (returnVal.switch().name === "scvLedgerKeyContractInstance") {
-        statusStr = "(no return value)";
-      } else {
-        // Best-effort: stringify the raw ScVal
-        statusStr = returnVal.switch().name;
+      } catch (_) {
+        // Leave statusStr as "(unknown)".
       }
     }
   }
@@ -291,7 +303,7 @@ async function main() {
     );
   } else {
     console.log(
-      `  ℹ️  Raw return value: ${JSON.stringify(returnVal)}`
+      `  ℹ️  Raw return value: ${scVal && scVal.toXDR ? scVal.toXDR("base64") : JSON.stringify(txResult.returnValue)}`
     );
   }
 }

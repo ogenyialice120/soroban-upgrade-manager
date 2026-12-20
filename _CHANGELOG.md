@@ -628,6 +628,27 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes; `cargo build --target wasm32v1-none --release --manifest-path contracts/counter-target/Cargo.toml` succeeds. (Validated against existing patterns; `cargo` not available in this environment to run commands directly.)
 
+## 2026-12-01 — feature/execute-script (closes #189)
+
+### Changes
+
+**client/node-scripts/execute.js** (new file) — Node.js script that executes a queued upgrade proposal on the upgrade manager contract.
+
+- Reads `CONTRACT_ID`, `PROPOSAL_ID`, `SECRET_KEY`, `RPC_URL`, and `NETWORK_PASSPHRASE` from environment variables. `PROPOSAL_ID` can also be passed as the first CLI argument.
+- **Timelock check first:** calls `time_until_executable(proposal_id)` via simulation (no fee). If the result is > 0, prints "Wait N more ledger(s) (~M minute(s))" and exits cleanly without submitting a transaction.
+- If the timelock has expired (result = 0), simulates the `execute` call to surface errors (`NotQueued`, `ProposalNotFound`, etc.) before submitting, then signs, submits, and polls for confirmation.
+- Estimates the remaining real time from ledger count at ~5 seconds/ledger.
+- Includes the same `ERROR_MESSAGES` decoder as `finalize.js`, mapping all contract error codes (1–19) to human-readable explanations.
+- Prints `✅ execute() succeeded. Proposal N is now Executed.` on success.
+
+**Why:** No client example showed how to call `execute` from JavaScript. The script closes the governance lifecycle from the client side. The timelock pre-check is explicitly required by the issue acceptance criteria and prevents wasted fees when the timelock has not yet elapsed.
+
+**BREAKING:** None. New file only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK (no test.rs changes).
+
+---
+
 ## 2026-11-18 — feature/bad-target-anti-example (PR #136)
 
 ### Changes

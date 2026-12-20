@@ -1,9 +1,101 @@
-use soroban_sdk::{symbol_short, vec, Address, BytesN, Env, String};
+use soroban_sdk::{symbol_short, vec, Address, BytesN, Env, IntoVal, String, TryFromVal, Val};
 
 use crate::types::{
     Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, MAX_DESCRIPTION_LEN,
     MAX_THRESHOLD_PCT, MAX_TITLE_LEN, MIN_THRESHOLD_PCT, PERSISTENT_TTL_BUMP,
 };
+
+// ---------------------------------------------------------------------------
+// Internal helpers — unified storage access
+// ---------------------------------------------------------------------------
+//
+// Every persisted entry follows one pattern: write the value under its
+// `DataKey`, then extend the owning storage type's TTL by the matching bump
+// constant (instance entries use INSTANCE_TTL_BUMP, persistent entries use
+// PERSISTENT_TTL_BUMP). Reads map a missing entry to a caller-chosen error,
+// and only bump a persistent TTL when the read is expected to keep the entry
+// alive for later writes (proposal reads do; delegation reads do not).
+
+/// Persist `value` under instance-storage `key` and bump the instance TTL.
+fn save_instance<V>(env: &Env, key: &DataKey, value: &V)
+where
+    V: IntoVal<Env, Val>,
+{
+    env.storage().instance().set(key, value);
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_TTL_BUMP, INSTANCE_TTL_BUMP);
+}
+
+/// Read an instance-storage entry, mapping a missing entry to `not_found`.
+///
+/// # Errors
+/// - `not_found` — the key is absent from instance storage.
+fn load_instance<V>(env: &Env, key: &DataKey, not_found: Error) -> Result<V, Error>
+where
+    V: TryFromVal<Env, Val>,
+{
+    env.storage()
+        .instance()
+        .get::<DataKey, V>(key)
+        .ok_or(not_found)
+}
+
+/// Read an instance-storage entry if present, without extending any TTL.
+fn load_instance_opt<V>(env: &Env, key: &DataKey) -> Option<V>
+where
+    V: TryFromVal<Env, Val>,
+{
+    env.storage().instance().get::<DataKey, V>(key)
+}
+
+/// Persist `value` under persistent-storage `key` and bump that key's TTL.
+fn save_persistent<V>(env: &Env, key: &DataKey, value: &V)
+where
+    V: IntoVal<Env, Val>,
+{
+    env.storage().persistent().set(key, value);
+    env.storage()
+        .persistent()
+        .extend_ttl(key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+}
+
+/// Read a persistent-storage entry, mapping a missing entry to `not_found`.
+///
+/// When `extend_on_read` is set, the entry's persistent TTL is also bumped so
+/// that a read keeps the entry alive, mirroring the write-time bump.
+///
+/// # Errors
+/// - `not_found` — the key is absent from persistent storage.
+fn load_persistent<V>(
+    env: &Env,
+    key: &DataKey,
+    not_found: Error,
+    extend_on_read: bool,
+) -> Result<V, Error>
+where
+    V: TryFromVal<Env, Val>,
+{
+    let value: V = env
+        .storage()
+        .persistent()
+        .get::<DataKey, V>(key)
+        .ok_or(not_found)?;
+    if extend_on_read {
+        env.storage()
+            .persistent()
+            .extend_ttl(key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+    }
+    Ok(value)
+}
+
+/// Read a persistent-storage entry if present, without extending any TTL.
+fn load_persistent_opt<V>(env: &Env, key: &DataKey) -> Option<V>
+where
+    V: TryFromVal<Env, Val>,
+{
+    env.storage().persistent().get::<DataKey, V>(key)
+}
 
 // ---------------------------------------------------------------------------
 // Internal helpers — config & admin
@@ -14,18 +106,12 @@ use crate::types::{
 /// # Errors
 /// - `NotInitialized` if the contract has not been initialised.
 pub fn load_config(env: &Env) -> Result<Config, Error> {
-    env.storage()
-        .instance()
-        .get(&DataKey::Config)
-        .ok_or(Error::NotInitialized)
+    load_instance(env, &DataKey::Config, Error::NotInitialized)
 }
 
 /// Persist the global config and bump instance TTL.
 pub fn save_config(env: &Env, config: &Config) {
-    env.storage().instance().set(&DataKey::Config, config);
-    env.storage()
-        .instance()
-        .extend_ttl(INSTANCE_TTL_BUMP, INSTANCE_TTL_BUMP);
+    save_instance(env, &DataKey::Config, config);
 }
 
 /// Load the admin address.
@@ -33,18 +119,12 @@ pub fn save_config(env: &Env, config: &Config) {
 /// # Errors
 /// - `NotInitialized` if the contract has not been initialised.
 pub fn load_admin(env: &Env) -> Result<Address, Error> {
-    env.storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(Error::NotInitialized)
+    load_instance(env, &DataKey::Admin, Error::NotInitialized)
 }
 
 /// Persist the admin address and bump instance TTL.
 pub fn save_admin(env: &Env, admin: &Address) {
-    env.storage().instance().set(&DataKey::Admin, admin);
-    env.storage()
-        .instance()
-        .extend_ttl(INSTANCE_TTL_BUMP, INSTANCE_TTL_BUMP);
+    save_instance(env, &DataKey::Admin, admin);
 }
 
 // ---------------------------------------------------------------------------
@@ -95,31 +175,66 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
 }
 
 // ---------------------------------------------------------------------------
+// Internal helpers — proposal state validation
+// ---------------------------------------------------------------------------
+
+/// Require that `proposal` is still open for voting (status `Active`).
+///
+/// # Errors
+/// - `VotingClosed` — the proposal has left the Active state (finalized,
+///   cancelled, or defeated).
+fn require_active(proposal: &Proposal) -> Result<(), Error> {
+    if proposal.status != ProposalStatus::Active {
+        return Err(Error::VotingClosed);
+    }
+    Ok(())
+}
+
+/// Require that the proposal's voting window is still open at the current
+/// ledger sequence (`sequence <= voting_ends_at`).
+///
+/// # Errors
+/// - `VotingPeriodEnded` — the proposal is Active but the time window for
+///   casting votes has passed.
+fn require_voting_open(env: &Env, proposal: &Proposal) -> Result<(), Error> {
+    if env.ledger().sequence() > proposal.voting_ends_at {
+        return Err(Error::VotingPeriodEnded);
+    }
+    Ok(())
+}
+
+/// Require that `proposal` may still be cancelled, i.e. it is not already in
+/// a terminal state.
+///
+/// # Errors
+/// - `ProposalFinalized` — the proposal is Executed, Cancelled, or Defeated.
+fn require_cancellable(proposal: &Proposal) -> Result<(), Error> {
+    match proposal.status {
+        ProposalStatus::Executed | ProposalStatus::Cancelled | ProposalStatus::Defeated => {
+            Err(Error::ProposalFinalized)
+        }
+        ProposalStatus::Active | ProposalStatus::Queued => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Internal helpers — proposal & vote storage
 // ---------------------------------------------------------------------------
 
 /// Fetch a proposal by ID, returning `Error::ProposalNotFound` if absent.
 /// Extends the persistent TTL for the entry on read.
 pub fn load_proposal(env: &Env, proposal_id: u64) -> Result<Proposal, Error> {
-    let key = DataKey::Proposal(proposal_id);
-    let proposal: Proposal = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .ok_or(Error::ProposalNotFound)?;
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
-    Ok(proposal)
+    load_persistent(
+        env,
+        &DataKey::Proposal(proposal_id),
+        Error::ProposalNotFound,
+        true,
+    )
 }
 
 /// Persist a proposal and extend its persistent TTL.
 pub fn save_proposal(env: &Env, proposal: &Proposal) {
-    let key = DataKey::Proposal(proposal.id);
-    env.storage().persistent().set(&key, proposal);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+    save_persistent(env, &DataKey::Proposal(proposal.id), proposal);
     // Also bump instance storage (ProposalCount lives there).
     env.storage()
         .instance()
@@ -129,12 +244,9 @@ pub fn save_proposal(env: &Env, proposal: &Proposal) {
 /// Return the current proposal counter and increment it atomically.
 fn next_proposal_id(env: &Env) -> Result<u64, Error> {
     let key = DataKey::ProposalCount;
-    let current: u64 = env.storage().instance().get(&key).unwrap_or(0u64);
+    let current: u64 = load_instance_opt(env, &key).unwrap_or(0u64);
     let next = current.checked_add(1).ok_or(Error::Overflow)?;
-    env.storage().instance().set(&key, &next);
-    env.storage()
-        .instance()
-        .extend_ttl(INSTANCE_TTL_BUMP, INSTANCE_TTL_BUMP);
+    save_instance(env, &key, &next);
     Ok(current)
 }
 
@@ -147,27 +259,17 @@ pub fn has_voted(env: &Env, proposal_id: u64, voter: &Address) -> bool {
 
 /// Record that `voter` has voted on `proposal_id` and extend persistent TTL.
 pub fn record_vote(env: &Env, proposal_id: u64, voter: &Address) {
-    let key = DataKey::Vote(proposal_id, voter.clone());
-    env.storage().persistent().set(&key, &true);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+    save_persistent(env, &DataKey::Vote(proposal_id, voter.clone()), &true);
 }
 
 /// Load the delegate address that `voter` has delegated to, if any.
 pub fn load_delegation(env: &Env, voter: &Address) -> Option<Address> {
-    env.storage()
-        .persistent()
-        .get(&DataKey::Delegation(voter.clone()))
+    load_persistent_opt(env, &DataKey::Delegation(voter.clone()))
 }
 
 /// Save a delegation: `voter` delegates to `delegate`.
 pub fn save_delegation(env: &Env, voter: &Address, delegate: &Address) {
-    let key = DataKey::Delegation(voter.clone());
-    env.storage().persistent().set(&key, delegate);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+    save_persistent(env, &DataKey::Delegation(voter.clone()), delegate);
 }
 
 /// Remove a delegation for `voter`.
@@ -182,35 +284,26 @@ pub fn delegation_count(env: &Env, delegate: &Address) -> u32 {
     // the count in a separate counter updated on delegate/revoke.
     // This is stored as DataKey::DelegationCount(delegate) internally via
     // the save/remove_delegation_count helpers.
-    env.storage()
-        .persistent()
-        .get::<DataKey, u32>(&DataKey::DelegationCount(delegate.clone()))
-        .unwrap_or_default()
+    load_persistent_opt::<u32>(env, &DataKey::DelegationCount(delegate.clone())).unwrap_or_default()
 }
 
 /// Increment the delegation count for `delegate`.
 fn increment_delegation_count(env: &Env, delegate: &Address) {
     let key = DataKey::DelegationCount(delegate.clone());
-    let current: u32 = env.storage().persistent().get(&key).unwrap_or(0u32);
+    let current: u32 = load_persistent_opt(env, &key).unwrap_or(0u32);
     let next = current.checked_add(1).expect("delegation count overflow");
-    env.storage().persistent().set(&key, &next);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+    save_persistent(env, &key, &next);
 }
 
 /// Decrement the delegation count for `delegate`.
 fn decrement_delegation_count(env: &Env, delegate: &Address) {
     let key = DataKey::DelegationCount(delegate.clone());
-    let current: u32 = env.storage().persistent().get(&key).unwrap_or(0u32);
+    let current: u32 = load_persistent_opt(env, &key).unwrap_or(0u32);
     if current == 0 {
         return;
     }
     let next = current.saturating_sub(1);
-    env.storage().persistent().set(&key, &next);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+    save_persistent(env, &key, &next);
 }
 
 /// Delegate `voter`'s voting power to `delegate` for all proposals.
@@ -323,7 +416,7 @@ pub fn create_proposal(
     // A proposal_min_interval of 0 disables the check entirely.
     if config.proposal_min_interval > 0 {
         let rate_key = DataKey::LastProposalLedger(proposer.clone());
-        if let Some(last) = env.storage().persistent().get::<DataKey, u32>(&rate_key) {
+        if let Some(last) = load_persistent_opt::<u32>(env, &rate_key) {
             let gap = current_ledger.saturating_sub(last);
             if gap < config.proposal_min_interval {
                 return Err(Error::ProposalRateLimitExceeded);
@@ -364,11 +457,11 @@ pub fn create_proposal(
     // This write is intentionally placed AFTER save_proposal so that failed
     // validations above (EmptyTitle, rate limit, etc.) do not consume the
     // proposer's rate-limit window.
-    let rate_key = DataKey::LastProposalLedger(proposer.clone());
-    env.storage().persistent().set(&rate_key, &current_ledger);
-    env.storage()
-        .persistent()
-        .extend_ttl(&rate_key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+    save_persistent(
+        env,
+        &DataKey::LastProposalLedger(proposer.clone()),
+        &current_ledger,
+    );
 
     // Emit "proposal_created" event.
     emit_proposal_created(env, id, &proposer, &target, &new_wasm_hash);
@@ -398,14 +491,10 @@ pub fn cast_vote(env: &Env, proposal_id: u64, voter: Address, approve: bool) -> 
 
     let mut proposal = load_proposal(env, proposal_id)?;
 
-    if proposal.status != ProposalStatus::Active {
-        return Err(Error::VotingClosed);
-    }
+    require_active(&proposal)?;
 
     // Voting is only allowed while the voting period is open.
-    if env.ledger().sequence() > proposal.voting_ends_at {
-        return Err(Error::VotingPeriodEnded);
-    }
+    require_voting_open(env, &proposal)?;
 
     if has_voted(env, proposal_id, &voter) {
         return Err(Error::AlreadyVoted);
@@ -450,6 +539,44 @@ pub fn meets_quorum_and_threshold(yes: u32, no: u32, quorum: u32, threshold_pct:
     total >= quorum && (yes as u64 * 100) >= (total as u64 * threshold_pct as u64)
 }
 
+/// Require that the proposal's voting period has already ended, i.e. voting
+/// can no longer be extended and the tally may be closed.
+///
+/// # Errors
+/// - `VotingStillActive` — `ledger.sequence() <= voting_ends_at`.
+fn check_voting_ended(env: &Env, proposal: &Proposal) -> Result<(), Error> {
+    if env.ledger().sequence() <= proposal.voting_ends_at {
+        return Err(Error::VotingStillActive);
+    }
+    Ok(())
+}
+
+/// Return `true` when the tally meets both the snapshotted quorum and the
+/// snapshotted approval threshold, i.e. the proposal should be Queued.
+fn check_pass(proposal: &Proposal) -> bool {
+    meets_quorum_and_threshold(
+        proposal.yes_votes,
+        proposal.no_votes,
+        proposal.snap_quorum,
+        proposal.snap_threshold_pct,
+    )
+}
+
+/// Set `executable_at` to the current ledger plus the snapshotted timelock
+/// delay, returning the computed value.
+///
+/// # Errors
+/// - `Overflow` — ledger arithmetic overflow.
+fn set_executable_at(env: &Env, proposal: &mut Proposal) -> Result<u32, Error> {
+    let executable_at = env
+        .ledger()
+        .sequence()
+        .checked_add(proposal.snap_timelock_delay)
+        .ok_or(Error::Overflow)?;
+    proposal.executable_at = executable_at;
+    Ok(executable_at)
+}
+
 /// Close voting on a proposal and move it to Queued or Defeated.
 ///
 /// May be called by anyone once the voting period has ended.
@@ -465,30 +592,14 @@ pub fn meets_quorum_and_threshold(yes: u32, no: u32, quorum: u32, threshold_pct:
 pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Error> {
     let mut proposal = load_proposal(env, proposal_id)?;
 
-    if proposal.status != ProposalStatus::Active {
-        return Err(Error::VotingClosed);
-    }
-
-    let current_ledger = env.ledger().sequence();
+    require_active(&proposal)?;
 
     // Finalize is only allowed once the voting period has ended.
-    if current_ledger <= proposal.voting_ends_at {
-        return Err(Error::VotingStillActive);
-    }
+    check_voting_ended(env, &proposal)?;
 
-    let passed = meets_quorum_and_threshold(
-        proposal.yes_votes,
-        proposal.no_votes,
-        proposal.snap_quorum,
-        proposal.snap_threshold_pct,
-    );
-
-    if passed {
+    if check_pass(&proposal) {
         // Timelock starts NOW (at finalize time), not at creation.
-        let executable_at = current_ledger
-            .checked_add(proposal.snap_timelock_delay)
-            .ok_or(Error::Overflow)?;
-        proposal.executable_at = executable_at;
+        set_executable_at(env, &mut proposal)?;
         proposal.status = ProposalStatus::Queued;
     } else {
         proposal.status = ProposalStatus::Defeated;
@@ -514,12 +625,7 @@ pub fn cancel_proposal(env: &Env, caller: &Address, proposal_id: u64) -> Result<
 
     let mut proposal = load_proposal(env, proposal_id)?;
 
-    match proposal.status {
-        ProposalStatus::Executed | ProposalStatus::Cancelled | ProposalStatus::Defeated => {
-            return Err(Error::ProposalFinalized)
-        }
-        _ => {}
-    }
+    require_cancellable(&proposal)?;
 
     proposal.status = ProposalStatus::Cancelled;
     save_proposal(env, &proposal);

@@ -1184,3 +1184,115 @@ As new example targets were added (counter, token, admin, migration, feature-add
 `bash scripts/check_claims.sh` → OK. No Rust source files were changed.
 
 Closes #139
+
+---
+
+## 2026-12-20 — refactor/test-ttl-helpers (Issue #219)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Extracted shared TTL/ledger helpers and removed duplicated bump-and-advance boilerplate.
+
+- Added file-root helpers: `bump_ttls(env, cid, proposal_id)` (manager instance TTL + the proposal's persistent TTL), `bump_target_ttl(env, target)`, `bump_instance_ttl(env, cid)`, `advance_ledger(env, cid, proposal_id, ledgers)` (bump + ledger advance), `advance_ledger_with_target(...)` (also bumps an optional target contract's instance TTL) and `advance_instance_ledger(env, cid, ledgers)` for advances where no proposal entry exists yet.
+- Rewrote `advance_past_voting` and `advance_past_timelock` as one-line wrappers over `advance_ledger`; deleted the now-redundant `bump_ttl_for_advance` and `bump_triple_target_ttls` helpers and the local `extend_ttls` closures.
+- Replaced ~50 inline `const BUMP` + `as_contract { extend_ttl }` + `ledger().with_mut(...)` blocks across the main test module and every target-integration module with calls to the shared helpers. Net effect: roughly 380 lines of duplicated test scaffolding removed. The token-target module keeps one explicit block for its extra `balance` persistent-key TTL bump.
+- Fixed pre-existing compile errors in the suite so `cargo test --workspace` runs again: added the missing sixth argument (`&0u32` proposal_min_interval) to `initialize`/`update_config` calls, added `proposal_min_interval: 0` to the three inline `Config` literals, and removed an invalid `.unwrap()` on the unit-returning `vote` client call.
+- Fixed `test_event_vote_cast_data`, which could never pass: it decoded the `vote_cast` payload as `(u64, Address, bool)` although `emit_vote_cast` publishes `(proposal_id, voter, approve, weight)`, and it expected both events from a single `env.events().all()` read even though the SDK only returns the most recent call's events. The test now decodes `(u64, Address, bool, u32)` and captures each vote's event right after that vote, also asserting the weight.
+
+**contracts/upgrade-manager/Cargo.toml / Cargo.lock** — Added the missing `proptest` dev-dependency required by the existing `validate_config_proptest` module, which previously failed to compile (`unresolved crate proptest`).
+
+### Why
+
+Every test that advanced the ledger reproduced the same three-step dance: bump the manager's instance TTL, bump the proposal's persistent TTL, then increment the ledger sequence, with a locally re-declared `BUMP` constant (values 30_000/50_000/100_000) each time. That duplication obscured what each test actually asserts and invited drift (some copies bumped only instance storage). The branch also unblocks the test suite itself: on `main`, `cargo test --workspace` failed to compile for the reasons listed above, so none of the 159 tests could run.
+
+**BREAKING** — none. Contract source files (`lib.rs`, `governance.rs`, `timelock.rs`, `types.rs`) are untouched; only test code and the test-only dev-dependency changed.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
+
+Closes #219
+
+---
+
+## 2026-12-20 — refactor/governance-validation-helpers (Issue #210)
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs** — Extracted proposal-state validation into named private helpers and reused them across the governance actions.
+
+- Added `require_active(proposal) -> Result<(), Error>` returning `VotingClosed` when the proposal is not `Active`.
+- Added `require_voting_open(env, proposal) -> Result<(), Error>` returning `VotingPeriodEnded` when `ledger.sequence() > voting_ends_at`.
+- Added `require_cancellable(proposal) -> Result<(), Error>` returning `ProposalFinalized` for the terminal statuses (`Executed | Cancelled | Defeated`).
+- `cast_vote` now calls `require_active` followed by `require_voting_open`; `finalize_voting` calls `require_active`; `cancel_proposal` replaces its inline terminal-status `match` with `require_cancellable`. All three helpers are exercised by at least one action.
+
+### Why
+
+The same state/time checks were written inline (and slightly differently) in `cast_vote`, `finalize_voting` and `cancel_proposal`, with `cancel_proposal` carrying a bare `match` block for terminal statuses. Naming each check after the error it returns makes the intent of every action read as a sequence of guarded steps and keeps future state checks in one place. Behavior is unchanged: identical error variants are returned in identical order, verified by the untouched 159-test suite.
+
+**BREAKING** — none. Public function signatures, error codes, storage layout and events are unchanged; only `governance.rs` internals were refactored.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
+
+Closes #210
+
+---
+
+## 2026-12-20 — refactor/governance-storage-helpers (Issue #214)
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs** — Unified all storage access behind generic private helpers so every persisted entry follows one documented pattern.
+
+- Added `save_instance(env, key, value)` / `load_instance(env, key, not_found)` / `load_instance_opt(env, key)` for instance-storage entries (bounds: `IntoVal<Env, Val>` on writes, `TryFromVal<Env, Val>` on reads).
+- Added `save_persistent(env, key, value)` / `load_persistent(env, key, not_found, extend_on_read)` / `load_persistent_opt(env, key)` for persistent-storage entries; the write path always bumps `PERSISTENT_TTL_BUMP` and the read path bumps only when the caller asks (proposal reads do, delegation reads do not — matching previous behavior).
+- Refactored `load_config`/`save_config`, `load_admin`/`save_admin`, `load_proposal`/`save_proposal`, `record_vote`, `load_delegation`/`save_delegation`, `delegation_count`, `increment_delegation_count`, `decrement_delegation_count`, `next_proposal_id` and the `LastProposalLedger` rate-limit read/write in `create_proposal` to call the helpers, removing every inline `set`/`get`/`extend_ttl` triple from the module.
+- Documented the shared pattern in a module-header comment so future keys follow it.
+
+### Why
+
+Each `DataKey` variant previously carried its own hand-rolled `set` + `extend_ttl` (or `get` + optional `extend_ttl`) pair, so the TTL policy lived in ~10 places and could drift per key — exactly the kind of divergence that turns into expired storage entries. A generic helper is practical here: values only need `IntoVal`/`TryFromVal`, which every stored type (`Config`, `Address`, `Proposal`, `bool`, `u32`, `u64`) already satisfies, so no `ContractType`-bound workaround was required. Behavior is byte-for-byte unchanged: same keys, same values, same TTL bump constants, same error mapping.
+
+**BREAKING** — none. Public signatures, storage layout and TTL constants are unchanged; `lib.rs`, `types.rs` and `timelock.rs` are untouched.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass (includes the TTL assertions in `test_ttl_extended_on_write_and_read`).
+- `cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml` → pass.
+
+Closes #214
+
+---
+
+## 2026-12-20 — refactor/split-finalize-voting (Issue #209)
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs** — Split `finalize_voting` into single-responsibility private helpers.
+
+- Added `check_voting_ended(env, proposal) -> Result<(), Error>` returning `VotingStillActive` while `ledger.sequence() <= voting_ends_at`.
+- Added `check_pass(proposal) -> bool` wrapping the quorum + approval-threshold evaluation against the proposal's snapshotted rules (`snap_quorum`, `snap_threshold_pct`).
+- Added `set_executable_at(env, proposal) -> Result<u32, Error>` computing `current_ledger + snap_timelock_delay` with `checked_add` (returning `Overflow` on failure) and storing it on the proposal.
+- Rewrote `finalize_voting` to read as: load proposal → require Active → require voting ended → decide pass/fail via `check_pass` → on pass, `set_executable_at` and mark `Queued`, otherwise mark `Defeated` → save and emit the `finalized` event. The public signature and returned `ProposalStatus` are unchanged.
+
+### Why
+
+`finalize_voting` was one function doing five jobs (status check, window check, tally evaluation, executable_at arithmetic, state transition + event), which made the pass/fail boundaries — the security-critical part of the contract — harder to review in isolation. Each helper now has one clear responsibility and a `# Errors` contract, and the boundary tests (`test_threshold_exact_boundary_passes`, `test_max_timelock_delay_overflow_on_finalize`, `test_quorum_and_threshold_boundary_cases`, `test_finalize_at_voting_ends_at_fails`) still pin the exact `<=`/`>=` semantics. No behavior change: the untouched 159-test suite passes, including the snapshot and event-payload assertions.
+
+**BREAKING** — none. `lib.rs`, `types.rs`, `timelock.rs` and all public `governance.rs` signatures are unchanged.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
+
+Closes #209

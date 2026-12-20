@@ -17,6 +17,77 @@
 //!   `upgrade()`. Because `execute()` sets `status = Executed` before the
 //!   cross-contract call, the reentrant call finds `NotQueued` and fails.
 
+use soroban_sdk::{testutils::Ledger, Address, Env};
+
+use crate::types::DataKey;
+
+// -----------------------------------------------------------------------
+// Shared TTL / ledger-advance helpers
+// -----------------------------------------------------------------------
+
+/// TTL bump applied to storage entries before every ledger advance so that
+/// no test entry expires mid-test. Larger than any single ledger jump below.
+const TEST_TTL_BUMP: u32 = 50_000;
+
+/// Extend the manager's instance TTL and one proposal's persistent TTL.
+fn bump_ttls(env: &Env, cid: &Address, proposal_id: u64) {
+    env.as_contract(cid, || {
+        env.storage()
+            .instance()
+            .extend_ttl(TEST_TTL_BUMP, TEST_TTL_BUMP);
+        env.storage().persistent().extend_ttl(
+            &DataKey::Proposal(proposal_id),
+            TEST_TTL_BUMP,
+            TEST_TTL_BUMP,
+        );
+    });
+}
+
+/// Extend a target contract's instance TTL ahead of a ledger advance.
+fn bump_target_ttl(env: &Env, target: &Address) {
+    env.as_contract(target, || {
+        env.storage()
+            .instance()
+            .extend_ttl(TEST_TTL_BUMP, TEST_TTL_BUMP);
+    });
+}
+
+/// Extend only the manager's instance TTL (no proposal entry exists yet).
+fn bump_instance_ttl(env: &Env, cid: &Address) {
+    env.as_contract(cid, || {
+        env.storage()
+            .instance()
+            .extend_ttl(TEST_TTL_BUMP, TEST_TTL_BUMP);
+    });
+}
+
+/// Bump manager + proposal TTLs, then advance the ledger by `ledgers`.
+fn advance_ledger(env: &Env, cid: &Address, proposal_id: u64, ledgers: u32) {
+    bump_ttls(env, cid, proposal_id);
+    env.ledger().with_mut(|l| l.sequence_number += ledgers);
+}
+
+/// Bump manager, proposal and optional target TTLs, then advance the ledger.
+fn advance_ledger_with_target(
+    env: &Env,
+    cid: &Address,
+    proposal_id: u64,
+    target: Option<&Address>,
+    ledgers: u32,
+) {
+    bump_ttls(env, cid, proposal_id);
+    if let Some(target) = target {
+        bump_target_ttl(env, target);
+    }
+    env.ledger().with_mut(|l| l.sequence_number += ledgers);
+}
+
+/// Bump the manager's instance TTL only, then advance the ledger by `ledgers`.
+fn advance_instance_ledger(env: &Env, cid: &Address, ledgers: u32) {
+    bump_instance_ttl(env, cid);
+    env.ledger().with_mut(|l| l.sequence_number += ledgers);
+}
+
 // -----------------------------------------------------------------------
 // Helper sub-contracts — each in its own module to avoid symbol collisions
 // -----------------------------------------------------------------------
@@ -291,28 +362,13 @@ mod tests {
 
     /// Advance ledger 101 past voting_ends_at (voting_period=100).
     fn advance_past_voting(env: &Env, cid: &Address, proposal_id: u64) {
-        const ADVANCE: u32 = 101;
-        const BUMP: u32 = ADVANCE + 30_000;
-        env.as_contract(cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(proposal_id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        super::advance_ledger(env, cid, proposal_id, 101);
     }
 
     /// Advance ledger past both voting period AND timelock.
     fn advance_past_timelock(env: &Env, cid: &Address, proposal_id: u64) {
-        const ADVANCE: u32 = 17_382; // 101 + 17_281
-        const BUMP: u32 = ADVANCE + 30_000;
-        env.as_contract(cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(proposal_id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        // 101 ledgers close voting; 17_281 more clear the timelock delay.
+        super::advance_ledger(env, cid, proposal_id, 17_382);
     }
 
     // -----------------------------------------------------------------------
@@ -339,6 +395,7 @@ mod tests {
                     timelock_delay: 1,
                     quorum: 1,
                     approval_threshold_pct: 51,
+                    proposal_min_interval: 0,
                 },
             );
             let id = create_proposal(
@@ -354,23 +411,6 @@ mod tests {
             cast_vote(env, id, admin.clone(), true).expect("seeded vote must succeed");
             id
         })
-    }
-
-    /// Extend manager instance/proposal TTLs (and optionally the target's
-    /// instance TTL) before advancing the ledger sequence in tests.
-    fn bump_ttl_for_advance(env: &Env, cid: &Address, proposal_id: u64, target: Option<&Address>) {
-        const BUMP: u32 = 50_000;
-        env.as_contract(cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(proposal_id), BUMP, BUMP);
-        });
-        if let Some(target) = target {
-            env.as_contract(target, || {
-                env.storage().instance().extend_ttl(BUMP, BUMP);
-            });
-        }
     }
 
     /// Returns the number of events whose first two topics match the given symbols.
@@ -704,7 +744,7 @@ mod tests {
             &desc(&env, "admin proposes"),
             &zero_hash(&env),
         );
-        assert_eq!(client.vote(&admin, &id, &true).unwrap(), ());
+        client.vote(&admin, &id, &true);
         let proposal = client.get_proposal(&id);
         assert_eq!(proposal.proposer, admin);
         assert_eq!(proposal.yes_votes, 1u32);
@@ -721,8 +761,7 @@ mod tests {
         let target = Address::generate(&env);
 
         let id = seed_passing_proposal_no_auth(&env, &cid, &admin, &target, &zero_hash(&env));
-        bump_ttl_for_advance(&env, &cid, id, None);
-        env.ledger().with_mut(|l| l.sequence_number += 5);
+        super::advance_ledger_with_target(&env, &cid, id, None, 5);
 
         assert_eq!(
             client.finalize(&id),
@@ -754,12 +793,10 @@ mod tests {
         assert_eq!(target_client.get_manager(), manager_id);
 
         let id = seed_passing_proposal_no_auth(&env, &manager_id, &admin, &target_id, &wasm_hash);
-        bump_ttl_for_advance(&env, &manager_id, id, Some(&target_id));
-        env.ledger().with_mut(|l| l.sequence_number += 5);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 5);
         assert_eq!(client.finalize(&id), ProposalStatus::Queued);
 
-        bump_ttl_for_advance(&env, &manager_id, id, Some(&target_id));
-        env.ledger().with_mut(|l| l.sequence_number += 5);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 5);
 
         client.execute(&id);
         assert_eq!(
@@ -788,6 +825,7 @@ mod tests {
                     timelock_delay: 1,
                     quorum: 1,
                     approval_threshold_pct: 51,
+                    proposal_min_interval: 0,
                 },
             );
         });
@@ -799,7 +837,10 @@ mod tests {
         assert_eq!(config.quorum, 1u32);
         assert_eq!(config.approval_threshold_pct, 51u32);
         assert_eq!(client.get_proposals(&0u64, &10u32).len(), 0);
-        assert!(matches!(client.try_get_proposal(&0u64), Err(Ok(Error::ProposalNotFound))));
+        assert!(matches!(
+            client.try_get_proposal(&0u64),
+            Err(Ok(Error::ProposalNotFound))
+        ));
         assert!(matches!(
             client.try_time_until_executable(&0u64),
             Err(Ok(Error::ProposalNotFound))
@@ -1017,7 +1058,7 @@ mod tests {
         let cid = env.register(UpgradeManager, ());
         let client = UpgradeManagerClient::new(&env, &cid);
         let admin = Address::generate(&env);
-        client.initialize(&admin, &100u32, &17_280u32, &3u32, &51u32);
+        client.initialize(&admin, &100u32, &17_280u32, &3u32, &51u32, &0u32);
 
         // Create proposal A under Q=3, T=51, VP=100, TL=17280.
         let target_a = Address::generate(&env);
@@ -1038,7 +1079,7 @@ mod tests {
         assert_eq!(pa.snap_timelock_delay, 17_280);
 
         // Update config — proposal B will snapshot these new values.
-        client.update_config(&admin, &50u32, &100u32, &1u32, &66u32);
+        client.update_config(&admin, &50u32, &100u32, &1u32, &66u32, &0u32);
         assert_eq!(client.get_config().quorum, 1);
 
         // Create proposal B under Q=1, T=66, VP=50, TL=100.
@@ -1081,18 +1122,9 @@ mod tests {
         // Advance 101 ledgers past the current ledger (0).
         // A.voting_ends_at = 0 + 100 = 100, so 101 > 100 → A's voting period is over.
         // B.voting_ends_at = 0 + 50  = 50,  so 101 > 50  → B's voting period is over.
-        const ADVANCE: u32 = 101;
-        const BUMP: u32 = ADVANCE + 30_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id_a), BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id_b), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        super::bump_ttls(&env, &cid, id_a);
+        super::bump_ttls(&env, &cid, id_b);
+        env.ledger().with_mut(|l| l.sequence_number += 101);
 
         // Finalize A: quorum=3 met (3 total YES), threshold=51% met (100% ≥ 51%) → Queued.
         assert_eq!(
@@ -1185,15 +1217,7 @@ mod tests {
             &desc(&env, "v2"),
             &zero_hash(&env),
         );
-        const ADVANCE: u32 = 100; // exactly voting_ends_at
-        const BUMP: u32 = ADVANCE + 30_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        super::advance_ledger(&env, &cid, id, 100);
         client.vote(&Address::generate(&env), &id, &true);
     }
 
@@ -1238,15 +1262,7 @@ mod tests {
         for _ in 0..3 {
             client.vote(&Address::generate(&env), &id, &true);
         }
-        const ADVANCE: u32 = 100; // exactly voting_ends_at
-        const BUMP: u32 = ADVANCE + 30_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        super::advance_ledger(&env, &cid, id, 100);
         assert_eq!(client.try_finalize(&id), Err(Ok(Error::VotingStillActive)));
     }
 
@@ -1333,16 +1349,7 @@ mod tests {
         assert_eq!(p.yes_votes, 3, "must have 3 YES votes");
         assert_eq!(p.no_votes, 2, "must have 2 NO votes");
 
-        // Advance past the voting period (voting_period=100).
-        const ADVANCE: u32 = 101;
-        const BUMP: u32 = ADVANCE + 30_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        super::advance_ledger(&env, &cid, id, 101);
 
         // 60% == threshold (>=), so the proposal must be Queued, not Defeated.
         assert_eq!(
@@ -1415,14 +1422,7 @@ mod tests {
             client.vote(&Address::generate(&env), &id, &true);
         }
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger(&env, &cid, id, 101);
 
         assert_eq!(
             client.finalize(&id),
@@ -1478,14 +1478,7 @@ mod tests {
             for _ in 0..3 {
                 client.vote(&Address::generate(&env), &id, &true);
             }
-            const BUMP: u32 = 50_000;
-            env.as_contract(&cid, || {
-                env.storage().instance().extend_ttl(BUMP, BUMP);
-                env.storage()
-                    .persistent()
-                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-            });
-            env.ledger().with_mut(|l| l.sequence_number += 101);
+            super::advance_ledger(&env, &cid, id, 101);
             assert_eq!(
                 client.finalize(&id),
                 ProposalStatus::Queued,
@@ -1515,14 +1508,7 @@ mod tests {
                 client.vote(&Address::generate(&env), &id, &true);
             }
             client.vote(&Address::generate(&env), &id, &false);
-            const BUMP: u32 = 50_000;
-            env.as_contract(&cid, || {
-                env.storage().instance().extend_ttl(BUMP, BUMP);
-                env.storage()
-                    .persistent()
-                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-            });
-            env.ledger().with_mut(|l| l.sequence_number += 101);
+            super::advance_ledger(&env, &cid, id, 101);
             assert_eq!(
                 client.finalize(&id),
                 ProposalStatus::Defeated,
@@ -1733,29 +1719,10 @@ mod tests {
         );
         client.vote(&Address::generate(&env), &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 101);
         client.finalize(&id);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 101);
 
         client.execute(&id);
         assert_eq!(client.get_proposal(&id).status, ProposalStatus::Executed);
@@ -1805,16 +1772,7 @@ mod tests {
     #[test]
     fn test_execute_one_ledger_before_executable_at_fails() {
         let (env, _admin, cid, client, id) = setup_with_queued_proposal();
-        // proposal is now Queued; executable_at = current + 17_280
-        const ADVANCE: u32 = 17_279; // one short of executable_at
-        const BUMP: u32 = ADVANCE + 30_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        super::advance_ledger(&env, &cid, id, 17_279);
         assert_eq!(client.try_execute(&id), Err(Ok(Error::TimelockNotExpired)));
     }
 
@@ -1963,29 +1921,10 @@ mod tests {
         );
         manager.vote(&Address::generate(&env), &pid, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 101);
         assert_eq!(manager.finalize(&pid), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 101);
 
         manager.execute(&pid);
         assert_eq!(
@@ -2256,7 +2195,11 @@ mod tests {
         );
     }
 
-    /// Verify vote emits vote_cast events with accurate (proposal_id, voter, approve) data.
+    /// Verify vote emits vote_cast events with accurate
+    /// (proposal_id, voter, approve, weight) data.
+    ///
+    /// `env.events().all()` returns only the events of the most recent
+    /// contract call, so each vote's event is captured right after that vote.
     #[test]
     fn test_event_vote_cast_data() {
         use soroban_sdk::{IntoVal, TryFromVal};
@@ -2272,38 +2215,43 @@ mod tests {
             &zero_hash(&env),
         );
 
-        let voter_yes = Address::generate(&env);
-        let voter_no = Address::generate(&env);
-        client.vote(&voter_yes, &id, &true);
-        client.vote(&voter_no, &id, &false);
-
         let want0: soroban_sdk::Val = symbol_short!("vote").into_val(&env);
         let want1: soroban_sdk::Val = symbol_short!("cast").into_val(&env);
-        let vote_events: std::vec::Vec<(u64, Address, bool)> = env
-            .events()
-            .all()
-            .iter()
-            .filter(|(_, topics, _)| {
-                topics.get(0).is_some_and(|v| v.shallow_eq(&want0))
-                    && topics.get(1).is_some_and(|v| v.shallow_eq(&want1))
-            })
-            .map(|(_, _, data)| {
-                <(u64, Address, bool)>::try_from_val(&env, &data)
-                    .expect("vote_cast event data must decode as (u64, Address, bool)")
-            })
-            .collect();
+        let decode_vote_events = || -> std::vec::Vec<(u64, Address, bool, u32)> {
+            env.events()
+                .all()
+                .iter()
+                .filter(|(_, topics, _)| {
+                    topics.get(0).is_some_and(|v| v.shallow_eq(&want0))
+                        && topics.get(1).is_some_and(|v| v.shallow_eq(&want1))
+                })
+                .map(|(_, _, data)| {
+                    <(u64, Address, bool, u32)>::try_from_val(&env, &data)
+                        .expect("vote_cast event data must decode as (u64, Address, bool, u32)")
+                })
+                .collect()
+        };
 
-        assert_eq!(vote_events.len(), 2, "expected exactly 2 vote_cast events");
+        let voter_yes = Address::generate(&env);
+        let voter_no = Address::generate(&env);
 
-        let (first_id, first_voter, first_approve) = &vote_events[0];
-        assert_eq!(*first_id, id, "first vote_cast proposal_id mismatch");
-        assert_eq!(*first_voter, voter_yes, "first vote_cast voter mismatch");
-        assert!(*first_approve, "first vote_cast approve must be true");
+        client.vote(&voter_yes, &id, &true);
+        let yes_events = decode_vote_events();
+        assert_eq!(yes_events.len(), 1, "expected exactly 1 vote_cast event");
+        let (yes_id, yes_voter, yes_approve, yes_weight) = &yes_events[0];
+        assert_eq!(*yes_id, id, "YES vote_cast proposal_id mismatch");
+        assert_eq!(*yes_voter, voter_yes, "YES vote_cast voter mismatch");
+        assert!(*yes_approve, "YES vote_cast approve must be true");
+        assert_eq!(*yes_weight, 1, "YES vote_cast weight must be 1");
 
-        let (second_id, second_voter, second_approve) = &vote_events[1];
-        assert_eq!(*second_id, id, "second vote_cast proposal_id mismatch");
-        assert_eq!(*second_voter, voter_no, "second vote_cast voter mismatch");
-        assert!(!*second_approve, "second vote_cast approve must be false");
+        client.vote(&voter_no, &id, &false);
+        let no_events = decode_vote_events();
+        assert_eq!(no_events.len(), 1, "expected exactly 1 vote_cast event");
+        let (no_id, no_voter, no_approve, no_weight) = &no_events[0];
+        assert_eq!(*no_id, id, "NO vote_cast proposal_id mismatch");
+        assert_eq!(*no_voter, voter_no, "NO vote_cast voter mismatch");
+        assert!(!*no_approve, "NO vote_cast approve must be false");
+        assert_eq!(*no_weight, 1, "NO vote_cast weight must be 1");
     }
 
     /// Verify finalize emits a finalized event.
@@ -2482,29 +2430,10 @@ mod tests {
             manager.vote(&Address::generate(&env), &pid, &true);
         }
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 101);
         assert_eq!(manager.finalize(&pid), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 17_281);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 17_281);
         manager.execute(&pid);
 
         assert_eq!(manager.get_proposal(&pid).status, ProposalStatus::Executed);
@@ -2632,29 +2561,10 @@ mod tests {
             manager.vote(&Address::generate(&env), &pid, &true);
         }
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 101);
         assert_eq!(manager.finalize(&pid), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 17_281);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 17_281);
 
         manager.execute(&pid);
         assert_eq!(manager.get_proposal(&pid).status, ProposalStatus::Executed);
@@ -2767,29 +2677,10 @@ mod tests {
             manager.vote(&Address::generate(&env), &id, &true);
         }
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 101);
         manager.finalize(&id);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 17_281);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 17_281);
 
         manager.execute(&id);
         assert_eq!(manager.try_execute(&id), Err(Ok(Error::NotQueued)));
@@ -2835,29 +2726,10 @@ mod tests {
         );
         manager.vote(&Address::generate(&env), &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&bad_target, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&bad_target), 101);
         manager.finalize(&id);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&bad_target, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&bad_target), 101);
 
         let result = manager.try_execute(&id);
         assert!(
@@ -2910,27 +2782,12 @@ mod tests {
         // Quorum is 1: a single YES vote passes the proposal.
         manager.vote(&Address::generate(&env), &id, &true);
 
-        const BUMP: u32 = 50_000;
-        let extend_ttls = || {
-            env.as_contract(&manager_id, || {
-                env.storage().instance().extend_ttl(BUMP, BUMP);
-                env.storage()
-                    .persistent()
-                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-            });
-            env.as_contract(&error_target, || {
-                env.storage().instance().extend_ttl(BUMP, BUMP);
-            });
-        };
-
         // Close voting and queue the proposal.
-        extend_ttls();
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&error_target), 101);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
         // Pass the timelock.
-        extend_ttls();
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&error_target), 101);
 
         // The target's upgrade() returns Err → execute fails.
         // The target's upgrade() returns Err → the cross-contract call fails
@@ -2985,27 +2842,12 @@ mod tests {
         // Quorum is 1: a single YES vote passes the proposal.
         manager.vote(&Address::generate(&env), &id, &true);
 
-        const BUMP: u32 = 50_000;
-        let extend_ttls = || {
-            env.as_contract(&manager_id, || {
-                env.storage().instance().extend_ttl(BUMP, BUMP);
-                env.storage()
-                    .persistent()
-                    .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-            });
-            env.as_contract(&panicking_target, || {
-                env.storage().instance().extend_ttl(BUMP, BUMP);
-            });
-        };
-
         // Close voting and queue the proposal.
-        extend_ttls();
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&panicking_target), 101);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
         // Pass the timelock.
-        extend_ttls();
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&panicking_target), 101);
 
         // Confirm the target contract is still live before calling execute().
         assert_eq!(target_client.version(), 1);
@@ -3069,29 +2911,10 @@ mod tests {
             manager.vote(&Address::generate(&env), &pid, &true);
         }
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 101);
         assert_eq!(manager.finalize(&pid), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(pid), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 101);
+        super::advance_ledger_with_target(&env, &manager_id, pid, Some(&target_id), 101);
 
         manager.execute(&pid);
         assert_eq!(
@@ -3138,30 +2961,11 @@ mod tests {
         );
         manager.vote(&Address::generate(&env), &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
 
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
 
         manager.execute(&id);
 
@@ -3309,14 +3113,11 @@ mod tests {
         );
         manager.vote(admin, &id, &true);
 
-        const BUMP: u32 = 50_000;
-        const ADVANCE: u32 = 21; // past voting_period=20
-        bump_triple_target_ttls(env, manager_id, target_id, id, BUMP);
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE);
+        const ADVANCE: u32 = 21; // past voting_period=20 and timelock_delay=20
+        super::advance_ledger_with_target(env, manager_id, id, Some(target_id), ADVANCE);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        bump_triple_target_ttls(env, manager_id, target_id, id, BUMP);
-        env.ledger().with_mut(|l| l.sequence_number += ADVANCE); // past timelock_delay=20
+        super::advance_ledger_with_target(env, manager_id, id, Some(target_id), ADVANCE);
         manager.execute(&id);
 
         assert_eq!(
@@ -3324,26 +3125,6 @@ mod tests {
             ProposalStatus::Executed,
             "proposal must be Executed"
         );
-    }
-
-    /// Bumps the manager instance + proposal persistent storage and the
-    /// target instance storage so they do not expire between ledger advances.
-    fn bump_triple_target_ttls(
-        env: &Env,
-        manager_id: &Address,
-        target_id: &Address,
-        proposal_id: u64,
-        bump: u32,
-    ) {
-        env.as_contract(manager_id, || {
-            env.storage().instance().extend_ttl(bump, bump);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(proposal_id), bump, bump);
-        });
-        env.as_contract(target_id, || {
-            env.storage().instance().extend_ttl(bump, bump);
-        });
     }
 
     // -----------------------------------------------------------------------
@@ -3760,16 +3541,7 @@ mod tests {
         // Quorum is 1: a single YES vote passes the proposal.
         client.vote(&Address::generate(&env), &id, &true);
 
-        // Extend TTLs before advancing, then close the 1-ledger voting window.
-        // After the advance the current ledger is 2, so 2 + u32::MAX overflows u32.
-        const BUMP: u32 = 30_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 2);
+        super::advance_ledger(&env, &cid, id, 2);
 
         assert_eq!(
             client.try_finalize(&id),
@@ -4045,11 +3817,7 @@ mod tests {
         );
 
         // Advance exactly interval ledgers.
-        const BUMP: u32 = 100_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += interval);
+        super::advance_instance_ledger(&env, &cid, interval);
 
         let id = client.propose_upgrade(
             &admin,
@@ -4122,11 +3890,7 @@ mod tests {
             &zero_hash(&env),
         );
 
-        const BUMP: u32 = 100_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += interval); // gap == interval exactly
+        super::advance_instance_ledger(&env, &cid, interval);
 
         let id = client.propose_upgrade(
             &admin,
@@ -4154,11 +3918,7 @@ mod tests {
             &zero_hash(&env),
         );
 
-        const BUMP: u32 = 100_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += interval - 1); // gap == interval - 1
+        super::advance_instance_ledger(&env, &cid, interval - 1);
 
         assert_eq!(
             client.try_propose_upgrade(
@@ -4261,11 +4021,7 @@ mod tests {
         );
 
         // Advance 500 ledgers — now allowed.
-        const BUMP: u32 = 100_000;
-        env.as_contract(&cid, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 500);
+        super::advance_instance_ledger(&env, &cid, 500);
         let id = client.propose_upgrade(
             &admin,
             &target,
@@ -4556,6 +4312,7 @@ mod validate_config_proptest {
             timelock_delay,
             quorum,
             approval_threshold_pct,
+            proposal_min_interval: 0,
         }
     }
 
@@ -4835,13 +4592,10 @@ mod meets_quorum_and_threshold_tests {
 // -----------------------------------------------------------------------
 #[cfg(test)]
 mod counter_upgrade_integration {
-    use crate::types::{DataKey, ProposalStatus};
+    use crate::types::ProposalStatus;
     use crate::{UpgradeManager, UpgradeManagerClient};
     use counter_target::{CounterTarget, CounterTargetClient};
-    use soroban_sdk::{
-        testutils::{Address as _, Ledger},
-        Address, BytesN, Env, Symbol,
-    };
+    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Symbol};
 
     fn zero_hash(env: &Env) -> BytesN<32> {
         BytesN::from_array(env, &[0u8; 32])
@@ -4938,29 +4692,10 @@ mod counter_upgrade_integration {
         );
         manager.vote(&admin, &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         manager.execute(&id);
 
         // Proposal must be Executed.
@@ -4990,13 +4725,10 @@ mod counter_upgrade_integration {
 // -----------------------------------------------------------------------
 #[cfg(test)]
 mod admin_upgrade_integration {
-    use crate::types::{DataKey, ProposalStatus};
+    use crate::types::ProposalStatus;
     use crate::{UpgradeManager, UpgradeManagerClient};
     use admin_target::{AdminTarget, AdminTargetClient};
-    use soroban_sdk::{
-        testutils::{Address as _, Ledger},
-        Address, BytesN, Env, Symbol,
-    };
+    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Symbol};
 
     fn zero_hash(env: &Env) -> BytesN<32> {
         BytesN::from_array(env, &[0u8; 32])
@@ -5092,29 +4824,10 @@ mod admin_upgrade_integration {
         );
         manager.vote(&governance_admin, &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         manager.execute(&id);
 
         assert_eq!(
@@ -5142,13 +4855,10 @@ mod admin_upgrade_integration {
 // -----------------------------------------------------------------------
 #[cfg(test)]
 mod migration_upgrade_integration {
-    use crate::types::{DataKey, ProposalStatus};
+    use crate::types::ProposalStatus;
     use crate::{UpgradeManager, UpgradeManagerClient};
     use migration_target::{MigrationTarget, MigrationTargetClient};
-    use soroban_sdk::{
-        testutils::{Address as _, Ledger},
-        Address, BytesN, Env, Symbol,
-    };
+    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Symbol};
 
     fn zero_hash(env: &Env) -> BytesN<32> {
         BytesN::from_array(env, &[0u8; 32])
@@ -5245,29 +4955,10 @@ mod migration_upgrade_integration {
         );
         manager.vote(&admin, &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         manager.execute(&id);
 
         assert_eq!(
@@ -5299,7 +4990,7 @@ mod migration_upgrade_integration {
 // -----------------------------------------------------------------------
 #[cfg(test)]
 mod token_upgrade_integration {
-    use crate::types::{DataKey, ProposalStatus};
+    use crate::types::ProposalStatus;
     use crate::{UpgradeManager, UpgradeManagerClient};
     use soroban_sdk::{
         testutils::{Address as _, Ledger},
@@ -5396,15 +5087,10 @@ mod token_upgrade_integration {
         manager.vote(&admin, &id, &true);
 
         const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
+        super::bump_ttls(&env, &manager_id, id);
+        super::bump_target_ttl(&env, &target_id);
+        // Extend balance persistent key TTL.
         env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            // Extend balance persistent key TTL.
             env.storage().persistent().extend_ttl(
                 &soroban_sdk::symbol_short!("balance"),
                 BUMP,
@@ -5414,14 +5100,9 @@ mod token_upgrade_integration {
         env.ledger().with_mut(|l| l.sequence_number += 21);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
+        super::bump_ttls(&env, &manager_id, id);
+        super::bump_target_ttl(&env, &target_id);
         env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
             env.storage().persistent().extend_ttl(
                 &soroban_sdk::symbol_short!("balance"),
                 BUMP,
@@ -5467,13 +5148,10 @@ mod token_upgrade_integration {
 // -----------------------------------------------------------------------
 #[cfg(test)]
 mod feature_add_upgrade_integration {
-    use crate::types::{DataKey, ProposalStatus};
+    use crate::types::ProposalStatus;
     use crate::{UpgradeManager, UpgradeManagerClient};
     use feature_add_target::{FeatureAddTarget, FeatureAddTargetClient};
-    use soroban_sdk::{
-        testutils::{Address as _, Ledger},
-        Address, BytesN, Env, Symbol,
-    };
+    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Symbol};
 
     fn zero_hash(env: &Env) -> BytesN<32> {
         BytesN::from_array(env, &[0u8; 32])
@@ -5563,29 +5241,10 @@ mod feature_add_upgrade_integration {
         );
         manager.vote(&admin, &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         manager.execute(&id);
 
         assert_eq!(
@@ -5620,12 +5279,9 @@ mod feature_add_upgrade_integration {
 // -----------------------------------------------------------------------
 #[cfg(test)]
 mod storage_preserve_upgrade_integration {
-    use crate::types::{DataKey, ProposalStatus};
+    use crate::types::ProposalStatus;
     use crate::{UpgradeManager, UpgradeManagerClient};
-    use soroban_sdk::{
-        testutils::{Address as _, Ledger},
-        Address, BytesN, Env, Symbol,
-    };
+    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Symbol};
     use storage_preserve_target::{StoragePreserveTarget, StoragePreserveTargetClient};
 
     fn zero_hash(env: &Env) -> BytesN<32> {
@@ -5717,29 +5373,10 @@ mod storage_preserve_upgrade_integration {
         );
         manager.vote(&admin, &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         manager.execute(&id);
 
         assert_eq!(
@@ -5779,13 +5416,10 @@ mod storage_preserve_upgrade_integration {
 /// finalize → execute) completes and the proposal transitions to Executed.
 #[cfg(test)]
 mod bad_target_upgrade_integration {
-    use crate::types::{DataKey, ProposalStatus};
+    use crate::types::ProposalStatus;
     use crate::{UpgradeManager, UpgradeManagerClient};
     use bad_target::{BadTarget, BadTargetClient};
-    use soroban_sdk::{
-        testutils::{Address as _, Ledger},
-        Address, BytesN, Env,
-    };
+    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env};
 
     fn zero_hash(env: &Env) -> BytesN<32> {
         BytesN::from_array(env, &[0u8; 32])
@@ -5838,29 +5472,10 @@ mod bad_target_upgrade_integration {
         );
         manager.vote(&admin, &id, &true);
 
-        const BUMP: u32 = 50_000;
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
 
-        env.as_contract(&manager_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-            env.storage()
-                .persistent()
-                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
-        });
-        env.as_contract(&target_id, || {
-            env.storage().instance().extend_ttl(BUMP, BUMP);
-        });
-        env.ledger().with_mut(|l| l.sequence_number += 21);
+        super::advance_ledger_with_target(&env, &manager_id, id, Some(&target_id), 21);
         manager.execute(&id);
 
         assert_eq!(

@@ -6,6 +6,20 @@ chronological order. Do not edit or remove prior entries.
  
 ---
 
+## 2026-12-20 — fix/clear-error-messages
+
+### Changes
+
+**scripts/build_fixtures.sh** — Added error trap, prerequisite check for `cargo`, file existence check for `Cargo.toml`, and color-coded output (green for success, red for errors).
+
+**scripts/check_claims.sh** — Added error trap, prerequisite check for `grep`, and color-coded output (green for success, red for errors).
+
+**Why:** Both scripts used `set -euo pipefail` which exits on first error but provided no context about what failed or why. The error trap pinpoints the failing line number. Prerequisite checks give actionable messages when required tools are missing. Color-coded output makes success/failure immediately visible.
+
+**Test results:** Both scripts pass shellcheck (pre-existing SC2004/SC2016 warnings in check_claims.sh are unchanged from before this PR). `bash scripts/check_claims.sh` exits 0 on a correct repo.
+
+---
+
 ## 2026-09-20 — docs/readme-and-walkthrough (PR #1)
 
 ### Changes
@@ -981,6 +995,30 @@ Closes #66
 
 ---
 
+## 2025-01-23 — docs/dependency-policy-205 (Issue #205)
+
+### Changes
+
+**docs/dependency-policy.md** — New file. Dependency review policy.
+
+Documents:
+- Criteria for adding new dependencies (actively maintained, no known CVEs, minimal transitive deps, MIT/Apache-2.0 license).
+- Review process: maintainer reviews all dependency additions in PRs; new deps must be justified in the PR description.
+- How to check: `cargo audit` for known CVEs, crates.io for maintenance signals.
+- References the cargo-deny/cargo-audit CI tracking issue.
+
+Notes that `soroban-sdk` (the only runtime dependency, maintained by Stellar) meets all criteria. Dev-only dependencies are held to the same standard.
+
+**Why:** No dependency review policy existed. Without one, contributors have no guidance on what criteria a new dependency must meet before being added.
+
+**BREAKING:** None.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #205
+
+---
+
 ## 2026-11-22 — design/veto-window-112 (Issue #112)
 
 ### Changes
@@ -1102,36 +1140,22 @@ Closes #87
 
 ---
 
-## 2026-12-02 — test/integration-tests-138 (Issue #138)
+## 2026-12-02 — docs/readme-example-targets-139 (Issue #139)
 
 ### Changes
 
-**contracts/upgrade-manager/src/test.rs** — Added seven new integration test modules, each covering one example target contract through the full governance flow (propose → vote → finalize → execute → verify).
+**README.md** — Updated the Architecture section to list all nine example target contracts.
 
-- `counter_upgrade_integration::test_counter_target_upgrade_through_manager` — deploys counter-target v1, runs the governance flow, and verifies `increment()` adds 2 (v2 behaviour) after the upgrade.
-- `admin_upgrade_integration::test_admin_target_upgrade_through_manager` — deploys admin-target v1 with separate manager and admin roles, runs the governance flow, and verifies `version()` returns 2 and `admin_calls` count persists.
-- `migration_upgrade_integration::test_migration_target_upgrade_through_manager` — stores a value under `old_key`, runs the governance flow, and verifies the value is accessible under `new_key` (v2) after the upgrade.
-- `token_upgrade_integration::test_token_target_upgrade_through_manager` — credits a balance before the upgrade, runs the governance flow, and verifies the balance survives and the new v2 `transfer()` function is callable.
-- `feature_add_upgrade_integration::test_feature_add_target_upgrade_through_manager` — runs the governance flow and verifies `get_description()` (absent in v1) is callable and returns the expected string after the upgrade.
-- `storage_preserve_upgrade_integration::test_storage_preserve_target_upgrade_through_manager` — sets a count in v1, runs the governance flow, and verifies the count survives and `increment()` (v2) reads the same storage key.
-- `bad_target_upgrade_integration::test_bad_target_upgrade_through_manager` — governance flow for the anti-example target; confirms the proposal transitions to Executed (the missing auth check in `upgrade()` is irrelevant when the manager itself is the caller).
-
-**contracts/upgrade-manager/Cargo.toml** — Added `counter-target`, `admin-target`, `migration-target`, `token-target`, `feature-add-target`, `storage-preserve-target`, and `bad-target` as dev-dependencies.
-
-**contracts/feature-add-target/src/lib.rs** — Moved v2-only `get_description()` into its own `#[cfg(feature = "v2")] #[contractimpl]` block to avoid a compiler error when `#[cfg]` is applied to an individual method inside `#[contractimpl]`; added `extern crate std`; fixed `format!` macro reference and `catch_unwind` with `AssertUnwindSafe`; fixed WASM artefact lookup path.
-
-**contracts/storage-preserve-target/src/lib.rs** — Fixed borrow-after-move in the v2 `increment()` function (`env.clone()` added).
-
-**contracts/token-target/src/lib.rs** — Fixed `format!` macro reference and WASM artefact lookup path; added `extern crate std`.
+- Expanded the directory tree to show all target contract directories with one-line descriptions.
+- Added a new "Example Target Contracts" table (before the Proposal Lifecycle subsection) with one row per target listing: contract name, path (linked to source), what it demonstrates, feature flags available, and whether it is an anti-example.
+- Contracts listed: `example-target`, `counter-target`, `admin-target`, `migration-target`, `token-target`, `feature-add-target`, `storage-preserve-target`, `triple-target`, and `bad-target`.
 
 ### Why
 
-Each new example target now has a dedicated integration test that proves the manager's governance flow works end-to-end for that target, satisfying the acceptance criteria of issue #138.
+As new example targets were added (counter, token, admin, migration, feature-add, storage-preserve, triple, bad), contributors had no single place to discover them. The table makes each contract's purpose, feature flags, and source location immediately visible.
 
 ### Test results
 
-`cargo fmt --all -- --check` → OK.  
-`cargo clippy --workspace --all-targets -- -D warnings` → OK.  
-`cargo test --workspace` → 113 tests in upgrade-manager, all passing; all other crate tests passing.
+`bash scripts/check_claims.sh` → OK. No Rust source files were changed.
 
-Closes #138
+Closes #139

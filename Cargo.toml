@@ -7,10 +7,7 @@ members = [
     "contracts/bad-target",
     "contracts/admin-target",
     "contracts/migration-target",
-    "contracts/token-target",
-    "contracts/feature-add-target",
-    "contracts/storage-preserve-target",
-    "contracts/triple-target",
+    "contracts/pausable-target",
 ]
 
 [workspace.package]

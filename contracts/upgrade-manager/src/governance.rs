@@ -539,6 +539,44 @@ pub fn meets_quorum_and_threshold(yes: u32, no: u32, quorum: u32, threshold_pct:
     total >= quorum && (yes as u64 * 100) >= (total as u64 * threshold_pct as u64)
 }
 
+/// Require that the proposal's voting period has already ended, i.e. voting
+/// can no longer be extended and the tally may be closed.
+///
+/// # Errors
+/// - `VotingStillActive` — `ledger.sequence() <= voting_ends_at`.
+fn check_voting_ended(env: &Env, proposal: &Proposal) -> Result<(), Error> {
+    if env.ledger().sequence() <= proposal.voting_ends_at {
+        return Err(Error::VotingStillActive);
+    }
+    Ok(())
+}
+
+/// Return `true` when the tally meets both the snapshotted quorum and the
+/// snapshotted approval threshold, i.e. the proposal should be Queued.
+fn check_pass(proposal: &Proposal) -> bool {
+    meets_quorum_and_threshold(
+        proposal.yes_votes,
+        proposal.no_votes,
+        proposal.snap_quorum,
+        proposal.snap_threshold_pct,
+    )
+}
+
+/// Set `executable_at` to the current ledger plus the snapshotted timelock
+/// delay, returning the computed value.
+///
+/// # Errors
+/// - `Overflow` — ledger arithmetic overflow.
+fn set_executable_at(env: &Env, proposal: &mut Proposal) -> Result<u32, Error> {
+    let executable_at = env
+        .ledger()
+        .sequence()
+        .checked_add(proposal.snap_timelock_delay)
+        .ok_or(Error::Overflow)?;
+    proposal.executable_at = executable_at;
+    Ok(executable_at)
+}
+
 /// Close voting on a proposal and move it to Queued or Defeated.
 ///
 /// May be called by anyone once the voting period has ended.
@@ -556,26 +594,12 @@ pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Er
 
     require_active(&proposal)?;
 
-    let current_ledger = env.ledger().sequence();
-
     // Finalize is only allowed once the voting period has ended.
-    if current_ledger <= proposal.voting_ends_at {
-        return Err(Error::VotingStillActive);
-    }
+    check_voting_ended(env, &proposal)?;
 
-    let passed = meets_quorum_and_threshold(
-        proposal.yes_votes,
-        proposal.no_votes,
-        proposal.snap_quorum,
-        proposal.snap_threshold_pct,
-    );
-
-    if passed {
+    if check_pass(&proposal) {
         // Timelock starts NOW (at finalize time), not at creation.
-        let executable_at = current_ledger
-            .checked_add(proposal.snap_timelock_delay)
-            .ok_or(Error::Overflow)?;
-        proposal.executable_at = executable_at;
+        set_executable_at(env, &mut proposal)?;
         proposal.status = ProposalStatus::Queued;
     } else {
         proposal.status = ProposalStatus::Defeated;

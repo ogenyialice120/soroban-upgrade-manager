@@ -1269,3 +1269,30 @@ Each `DataKey` variant previously carried its own hand-rolled `set` + `extend_tt
 - `cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml` → pass.
 
 Closes #214
+
+---
+
+## 2026-12-20 — refactor/split-finalize-voting (Issue #209)
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs** — Split `finalize_voting` into single-responsibility private helpers.
+
+- Added `check_voting_ended(env, proposal) -> Result<(), Error>` returning `VotingStillActive` while `ledger.sequence() <= voting_ends_at`.
+- Added `check_pass(proposal) -> bool` wrapping the quorum + approval-threshold evaluation against the proposal's snapshotted rules (`snap_quorum`, `snap_threshold_pct`).
+- Added `set_executable_at(env, proposal) -> Result<u32, Error>` computing `current_ledger + snap_timelock_delay` with `checked_add` (returning `Overflow` on failure) and storing it on the proposal.
+- Rewrote `finalize_voting` to read as: load proposal → require Active → require voting ended → decide pass/fail via `check_pass` → on pass, `set_executable_at` and mark `Queued`, otherwise mark `Defeated` → save and emit the `finalized` event. The public signature and returned `ProposalStatus` are unchanged.
+
+### Why
+
+`finalize_voting` was one function doing five jobs (status check, window check, tally evaluation, executable_at arithmetic, state transition + event), which made the pass/fail boundaries — the security-critical part of the contract — harder to review in isolation. Each helper now has one clear responsibility and a `# Errors` contract, and the boundary tests (`test_threshold_exact_boundary_passes`, `test_max_timelock_delay_overflow_on_finalize`, `test_quorum_and_threshold_boundary_cases`, `test_finalize_at_voting_ends_at_fails`) still pin the exact `<=`/`>=` semantics. No behavior change: the untouched 159-test suite passes, including the snapshot and event-payload assertions.
+
+**BREAKING** — none. `lib.rs`, `types.rs`, `timelock.rs` and all public `governance.rs` signatures are unchanged.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
+
+Closes #209

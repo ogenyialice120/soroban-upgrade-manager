@@ -64,8 +64,11 @@ impl UpgradeManager {
     /// - `proposal_min_interval`  — Minimum ledgers between successive proposals from the same address. 0 disables the rate limit.
     ///
     /// # Errors
-    /// - `AlreadyInitialized`  — contract storage already contains a Config entry.
-    /// - `InvalidVotingPeriod`, `InvalidTimelockDelay`, `InvalidQuorum`, `InvalidThreshold` — bad config values.
+    /// - `AlreadyInitialized`   — contract storage already contains a Config entry.
+    /// - `InvalidVotingPeriod`  — `voting_period` is 0.
+    /// - `InvalidTimelockDelay` — `timelock_delay` is 0.
+    /// - `InvalidQuorum`        — `quorum` is 0.
+    /// - `InvalidThreshold`     — `approval_threshold_pct` is 0 or > 100.
     pub fn initialize(
         env: Env,
         admin: Address,
@@ -112,9 +115,12 @@ impl UpgradeManager {
     /// snapshots the config rules at creation time.
     ///
     /// # Errors
-    /// - `NotInitialized` — contract is not yet initialised.
-    /// - `Unauthorized`   — caller is not the admin.
-    /// - Validation errors for bad config values (same as `initialize`).
+    /// - `NotInitialized`      — contract is not yet initialised.
+    /// - `Unauthorized`        — caller is not the admin.
+    /// - `InvalidVotingPeriod` — `voting_period` is 0.
+    /// - `InvalidTimelockDelay` — `timelock_delay` is 0.
+    /// - `InvalidQuorum`       — `quorum` is 0.
+    /// - `InvalidThreshold`    — `approval_threshold_pct` is 0 or > 100.
     pub fn update_config(
         env: Env,
         caller: Address,
@@ -174,12 +180,14 @@ impl UpgradeManager {
     /// The new proposal ID (starts at 0, increments by 1).
     ///
     /// # Errors
-    /// - `NotInitialized`    — contract is not yet initialised.
-    /// - `EmptyTitle`        — title is empty.
-    /// - `TitleTooLong`      — title exceeds 128 bytes.
-    /// - `EmptyDescription`  — description is empty.
-    /// - `DescriptionTooLong` — description exceeds 256 bytes.
-    /// - `Overflow`          — ledger arithmetic overflow.
+    /// - `NotInitialized`           — contract is not yet initialised.
+    /// - `EmptyTitle`               — title is empty.
+    /// - `TitleTooLong`             — title exceeds 128 bytes.
+    /// - `EmptyDescription`         — description is empty.
+    /// - `DescriptionTooLong`       — description exceeds 256 bytes.
+    /// - `ProposalRateLimitExceeded` — proposer submitted a proposal too recently
+    ///                                 (within `proposal_min_interval` ledgers of their last proposal).
+    /// - `Overflow`                 — ledger arithmetic overflow.
     pub fn propose_upgrade(
         env: Env,
         proposer: Address,
@@ -277,6 +285,28 @@ impl UpgradeManager {
     /// (checks-effects-interactions pattern). If the target call fails, the
     /// entire transaction reverts, keeping the proposal Queued.
     ///
+    /// ## Cross-contract call failure handling
+    ///
+    /// When `invoke_upgrade` calls the target's `upgrade()` function and that
+    /// call fails (e.g., the target has no `upgrade()` function, the target
+    /// panics, or the target's auth check rejects the call), the host raises a
+    /// `HostError`. This is NOT one of the manager's `Error` variants.
+    ///
+    /// **Why no `UpgradeFailed` error variant exists:** Soroban's
+    /// `env.invoke_contract` does not return a `Result` — it either succeeds or
+    /// aborts the entire transaction with a host-level `HostError`. There is no
+    /// in-contract mechanism to catch a `HostError` and convert it to a contract
+    /// `Error` code. Adding an `UpgradeFailed` variant would therefore be
+    /// misleading: the error can never actually be returned by this function.
+    ///
+    /// **Observable behavior when the target call fails:**
+    /// - `try_execute()` returns `Err(Err(HostError(...)))` (a host error, not
+    ///   `Err(Ok(Error::...))` which would be a contract error).
+    /// - Because the entire transaction reverts, the `Executed` status write is
+    ///   undone and the proposal remains `Queued`. The caller can retry after
+    ///   investigating why the target's `upgrade()` failed.
+    /// - This behavior is verified by `test_failed_upgrade_leaves_proposal_queued`.
+    ///
     /// # Errors
     /// - `ProposalNotFound`   — unknown proposal ID.
     /// - `NotQueued`          — proposal is not in the Queued state.
@@ -337,7 +367,9 @@ impl UpgradeManager {
     /// - `limit`  — Maximum number of proposals to return (capped at 50).
     ///
     /// # Errors
-    /// - `NotInitialized` — contract has not been initialised.
+    /// - `ProposalNotFound` — a proposal ID in the requested range does not exist in storage.
+    ///   This can happen if proposals were stored with non-contiguous IDs (should not occur
+    ///   in normal operation, but is surfaced rather than silently skipped).
     pub fn get_proposals(env: Env, offset: u64, limit: u32) -> Result<Vec<Proposal>, Error> {
         let count = env
             .storage()

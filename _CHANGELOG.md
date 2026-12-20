@@ -6,6 +6,20 @@ chronological order. Do not edit or remove prior entries.
  
 ---
 
+## 2026-12-20 — fix/clear-error-messages
+
+### Changes
+
+**scripts/build_fixtures.sh** — Added error trap, prerequisite check for `cargo`, file existence check for `Cargo.toml`, and color-coded output (green for success, red for errors).
+
+**scripts/check_claims.sh** — Added error trap, prerequisite check for `grep`, and color-coded output (green for success, red for errors).
+
+**Why:** Both scripts used `set -euo pipefail` which exits on first error but provided no context about what failed or why. The error trap pinpoints the failing line number. Prerequisite checks give actionable messages when required tools are missing. Color-coded output makes success/failure immediately visible.
+
+**Test results:** Both scripts pass shellcheck (pre-existing SC2004/SC2016 warnings in check_claims.sh are unchanged from before this PR). `bash scripts/check_claims.sh` exits 0 on a correct repo.
+
+---
+
 ## 2026-09-20 — docs/readme-and-walkthrough (PR #1)
 
 ### Changes
@@ -717,6 +731,34 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+<<<<<<< HEAD
+
+---
+
+## 2026-12-20 — fix/clear-error-messages
+
+### Changes
+
+**scripts/build_fixtures.sh** — Added error handling, prerequisite checks, and color-coded output:
+- Color variables (`RED`, `GREEN`, `NC`) with TTY detection: colors are suppressed when stdout is not a terminal.
+- Error trap: `trap 'printf "Error on line $LINENO"' ERR` — prints the failing line number on any unexpected exit.
+- Prerequisite check for `cargo`: prints an actionable install message and exits 1 if cargo is not found.
+- File existence check for `$MANIFEST` before attempting to build: prints the missing path and exits 1.
+- Final "Done." message in green via `printf`.
+- Replaced all `echo` calls with `printf` for shellcheck compatibility.
+
+**scripts/check_claims.sh** — Added error handling, prerequisite checks, and color-coded output:
+- Same color variable + TTY detection pattern as above.
+- Same error trap.
+- Prerequisite check for `grep`: prints a message and exits 1 if grep is not found.
+- All `ERROR:` messages now print in red via `printf`.
+- Final success message in green, failure message in red.
+- Added `# shellcheck disable` directives for SC2004 and SC2016 on the two pre-existing style warnings that were already present in the original script.
+
+**Why:** Both scripts used `set -euo pipefail` which exits on first error but gave no context about what failed or why. The error trap pinpoints the failing line number. Prerequisite checks provide actionable messages when required tools are missing. Color output makes success and failure immediately visible. Both scripts still pass shellcheck and `bash scripts/check_claims.sh` exits 0.
+
+**Test results:** `shellcheck scripts/build_fixtures.sh` → clean. `shellcheck scripts/check_claims.sh` → clean. `bash scripts/check_claims.sh` → `OK: All claims audit checks passed.`
+=======
 ---
 
 ## 2026-10-31 — docs/mermaid-lifecycle-diagram (issue #81)
@@ -981,6 +1023,30 @@ Closes #66
 
 ---
 
+## 2025-01-23 — docs/dependency-policy-205 (Issue #205)
+
+### Changes
+
+**docs/dependency-policy.md** — New file. Dependency review policy.
+
+Documents:
+- Criteria for adding new dependencies (actively maintained, no known CVEs, minimal transitive deps, MIT/Apache-2.0 license).
+- Review process: maintainer reviews all dependency additions in PRs; new deps must be justified in the PR description.
+- How to check: `cargo audit` for known CVEs, crates.io for maintenance signals.
+- References the cargo-deny/cargo-audit CI tracking issue.
+
+Notes that `soroban-sdk` (the only runtime dependency, maintained by Stellar) meets all criteria. Dev-only dependencies are held to the same standard.
+
+**Why:** No dependency review policy existed. Without one, contributors have no guidance on what criteria a new dependency must meet before being added.
+
+**BREAKING:** None.
+
+**Test results:** `bash scripts/check_claims.sh` → OK.
+
+Closes #205
+
+---
+
 ## 2026-11-22 — design/veto-window-112 (Issue #112)
 
 ### Changes
@@ -1102,54 +1168,196 @@ Closes #87
 
 ---
 
-## 2025-07-14 — feat/pausable-target-140
+## 2025-01-27 — test/example-target-second-constructor-fails-71 (Issue #71)
 
 ### Changes
 
-**Cargo.toml** (workspace root)
-- Added `contracts/pausable-target` to workspace `members`.
+**contracts/upgrade-manager/src/test.rs** — Added `test_example_target_second_constructor_fails`.
 
-**contracts/pausable-target/Cargo.toml** (new file)
-- `crate-type = ["cdylib", "rlib"]` for WASM + native test builds.
-- `soroban-sdk` as a workspace dependency.
-- Feature `testutils` enables `soroban-sdk/testutils` for dev.
+The test deploys `ExampleTarget` via `env.register(ExampleTarget, (manager_id,))`,
+confirms `get_manager()` and `version()` return expected values, then attempts to
+invoke `__constructor` again via `env.try_invoke_contract` with a new manager
+address and asserts the result is an error. The Soroban host prevents re-invoking
+the constructor after deployment, so the second call fails at the host level.
 
-**contracts/pausable-target/src/lib.rs** (new file)
-- `PausableTarget` contract with two distinct roles stored atomically at deploy time via `__constructor(env, manager, admin)`:
-  - `manager` — the upgrade authority; the only address that may call `upgrade()`.
-  - `admin` — the pause authority; the only address that may call `pause()` and `unpause()`.
-- `pause(env)` — requires `admin.require_auth()`; sets the `paused` instance-storage flag to `true`.
-- `unpause(env)` — requires `admin.require_auth()`; sets the flag to `false`.
-- `is_paused(env) -> bool` — read-only flag query.
-- `action(env) -> Result<u32, Error>` — increments and returns an action counter; returns `Err(Error::ContractPaused)` when paused.
-- `upgrade(env, new_wasm_hash)` — requires `manager.require_auth()`; calls `env.deployer().update_current_contract_wasm`. Works whether paused or not.
-- `get_manager(env)` / `get_admin(env)` — read-only role queries.
-- `Error::ContractPaused` (code 1) returned by `action()` when the contract is paused.
+**Why:** The `example-target` doc comment states "The constructor is called
+**atomically** during deployment and cannot be called again." No test verified
+this invariant. The new test proves the host enforces it in the mock environment.
 
-**Tests (12) in `contracts/pausable-target/src/lib.rs`:**
-- `test_constructor_stores_roles_and_unpaused` — constructor stores both roles and starts unpaused.
-- `test_action_works_when_unpaused` — counter increments 1, 2, 3 when unpaused.
-- `test_action_blocked_when_paused` — `try_action()` returns `Err(Ok(ContractPaused))` while paused.
-- `test_action_counter_not_incremented_while_paused` — counter is not changed by a blocked call.
-- `test_pause_sets_flag` — `is_paused()` becomes `true` after `pause()`.
-- `test_unpause_clears_flag` — `is_paused()` returns `false` after `unpause()`.
-- `test_action_works_after_unpause` — `action()` succeeds again after `unpause()`.
-- `test_upgrade_works_while_paused` — `upgrade()` succeeds even while paused.
-- `test_upgrade_works_when_unpaused` — `upgrade()` also works when not paused.
-- `test_pause_without_admin_auth_fails` — `pause()` without admin auth fails at the host level.
-- `test_unpause_without_admin_auth_fails` — `unpause()` without admin auth fails at the host level.
-- `test_upgrade_without_manager_auth_fails` — `upgrade()` without manager auth fails at the host level.
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace
+--all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
 
-### Why
+Closes #71
 
-No existing example target demonstrated the emergency-pause pattern. `pausable-target` shows a realistic production scenario: operations can be blocked by the admin while an upgrade proposal is in flight through governance, and the upgrade can be applied while operations are blocked. The strict role separation (admin controls pause, manager controls upgrade) proves that neither role can exceed its authority.
+## 2025-07-14 — test/execute-with-budget-consuming-target-65
 
-### Breaking changes
+### Changes
 
-None — new workspace member only.
+**contracts/upgrade-manager/src/test.rs**
+- Added `budget_consuming_target_contract` sub-module: a helper contract whose `upgrade()` performs 8 storage writes and 8 storage reads before calling `update_current_contract_wasm`, simulating a migration-heavy upgrade.
+- Added `test_execute_with_budget_consuming_target`: runs the full governance flow (initialize → propose → vote × 3 → advance past voting → finalize → advance past timelock → execute) against the budget-consuming target and asserts the proposal transitions to `Executed`.
 
-### Test results
+**Why:** No test verified that `execute()` succeeds when the target's `upgrade()` performs significant work before calling `update_current_contract_wasm`. This is important for production contracts that do storage migration before swapping WASM.
 
-`cargo fmt --all -- --check` clean. `cargo clippy --workspace --all-targets -- -D warnings` clean. `cargo test -p pausable-target` → 12 passed, 0 failed.
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes.
 
-Closes #140
+Closes #65
+
+---
+
+## 2026-11-24 — test/get-proposal-unknown-id-57
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_get_proposal_unknown_id_fails`: initializes the contract via `setup()` with no proposals created, calls `client.try_get_proposal(&999u64)`, and asserts the result matches `Err(Ok(Error::ProposalNotFound))`.
+
+**Why:** `get_proposal` delegates to `load_proposal` in `governance.rs`, which returns `Error::ProposalNotFound` when `DataKey::Proposal(id)` is absent. Previously only `get_proposal(0)` (empty state) and `vote` on ID `999` were tested; this directly verifies `get_proposal` returns `Error::ProposalNotFound` for an arbitrary unknown ID.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 125 passed (115 in `soroban-upgrade-manager`), 0 failed; `wasm32v1-none` release build clean; `scripts/check_claims.sh` passed; fixture `SHA256SUMS` OK.
+
+Closes #57
+
+---
+
+## 2026-11-24 — test/execute-at-exactly-executable-at-51
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_execute_at_exactly_executable_at_succeeds`: initializes with `voting_period=100`, `timelock_delay=100`, quorum 3; proposes an upgrade of a `MockTarget`, casts 3 yes votes, advances past voting, finalizes, reads `executable_at` from `get_proposal` (asserting it is the finalize ledger + 100), sets the ledger sequence to exactly `executable_at` (not one beyond), calls `execute` and asserts the proposal is `Executed`.
+
+**Why:** `assert_timelock_passed` in `timelock.rs` rejects only `sequence < executable_at`, so the ledger equal to `executable_at` is the first one where execution is allowed. The suite tested `executable_at - 1` (fails) and `executable_at + 1` (succeeds), but not the boundary itself. Checked by mutation: changing the condition to `<=` makes the new test fail while `test_execute_one_ledger_before_executable_at_fails` still passes, so that off-by-one was previously undetected. No non-test code changed.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → 128 passed (118 in `soroban-upgrade-manager`), 0 failed; `scripts/check_claims.sh` passed. From the workspace root, `cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml` succeeded. From `contracts/upgrade-manager/tests/fixtures/`, `shasum -a 256 -c SHA256SUMS` verified both `target_v1.wasm` and `target_v2.wasm`.
+
+Closes #51
+
+---
+
+## 2026-11-24 — test/event-vote-cast-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_proposal_created_data`: calls `propose_upgrade` with distinct `proposer`, `target`, and non-zero `new_wasm_hash`, locates the `("proposal", "created")` event via `event_data`, decodes its `(u64, Address, Address, BytesN<32>)` payload with `TryFromVal`, and asserts each field matches the values passed to `propose_upgrade`.
+- Fixed a compile error in the existing `event_data` helper (`(*data).clone()` → `data`, since `soroban_sdk::Val` is yielded by value from `env.events().all().iter()`).
+
+**Why:** `test_event_proposal_created` only checked that at least one event with topics `("proposal", "created")` was emitted, without verifying the payload tuple `(id, proposer, target, new_wasm_hash)`. A silent regression in the event data would go undetected.
+
+**Test results:** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `test::tests::test_event_proposal_created_data` passes (`120 passed` in `soroban-upgrade-manager`).
+
+---
+
+## 2026-11-25 — test/event-finalized-data
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_event_finalized_queued_data`: creates a proposal, casts 3 yes votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Queued)`.
+- Added `test_event_finalized_defeated_data`: creates a proposal, casts 3 no votes, advances past voting, calls `finalize`, decodes the `("proposal", "finalized")` event payload via `event_data` and `TryFromVal`, and asserts it equals `(0u64, ProposalStatus::Defeated)`.
+
+**Why:** `test_event_finalized` only checked that at least one `("proposal", "finalized")` event was emitted without verifying the `(proposal_id, status)` payload. These tests verify both passing (`Queued`) and failing (`Defeated`) payload data.
+
+**Test results:** `cargo fmt --all -- --check` clean (local `cargo clippy` / `cargo test` blocked by offline DNS to `static.crates.io`; verified via CI).
+
+---
+
+## 2026-11-25 — test/minimum-voting-period-and-timelock
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs**
+- Added `test_minimum_voting_period_and_timelock_full_lifecycle`: initializes with minimum valid timing config (`voting_period=1`, `timelock_delay=1`, `quorum=1`, `approval_threshold_pct=51`, `cooldown=0`), proposes an upgrade of `MockTarget` at ledger 0 (`created_at=0`, `voting_ends_at=1`), votes YES at ledger 0, advances to ledger 1 (`== voting_ends_at`) and confirms another YES vote is still accepted, advances to ledger 2 (`> voting_ends_at`) and finalizes to `Queued` (`executable_at=3`), confirms `execute` at ledger 2 fails with `Error::TimelockNotExpired`, and advances to ledger 3 (`== executable_at`) where `execute` succeeds and transitions the proposal to `Executed`.
+
+**Why:** The minimum legal values for `voting_period` and `timelock_delay` are both 1 ledger, and no test previously exercised the full propose → vote → finalize → execute lifecycle at these minimum boundaries. Off-by-one regressions in `<=`, `>`, `<`, or `>=` checks can manifest specifically at minimum values. No non-test code was changed.
+
+**Test results:** `cargo fmt --all -- --check` clean.
+
+## 2026-12-17 — feature/dependabot-config (PR closes #157)
+
+### Changes
+
+**.github/dependabot.yml** — New file. Dependabot configuration with two entries: `cargo` at directory `/` (the workspace root, which covers all six workspace members via the shared `Cargo.toml`) checking weekly on Mondays at 06:00 UTC, with a `soroban` group that batches all `soroban-*` crate updates into a single PR; `github-actions` at directory `/` also checking weekly on Mondays to keep workflow action versions current. `open-pull-requests-limit: 10` for each ecosystem.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** The repo had no dependabot configuration. Without it, `soroban-sdk = "22.0.11"` and other dependencies accumulate unnoticed updates. Setting `directory: /` for the cargo ecosystem covers all workspace members in one entry because Cargo resolves the entire workspace from the root `Cargo.toml`. Grouping `soroban-*` updates reduces PR noise when the SDK bumps multiple companion crates at once.
+
+**BREAKING:** None.
+
+**Test results:** N/A — configuration file only; no code changes. Config syntax follows the official Dependabot schema (version 2).
+
+---
+
+## 2025-01-27 — feature/env-file-config (closes #172)
+
+### Changes
+
+**.env.example** (new file)
+- Documents five variables: `MANAGER_ID`, `TARGET_ID`, `NETWORK`, `SOURCE_KEY`, `VOTER_KEY`.
+- Each variable includes an inline comment explaining its purpose.
+- Committed as a template; the actual `.env` file is never committed.
+
+**scripts/common.sh** (new file)
+- Locates the repo root relative to the script's own directory.
+- Sources `.env` from the repo root if that file exists.
+- Applies `testnet` as the default for `NETWORK`; all other variables default to empty.
+- Exports all five variables so child processes inherit them.
+- Scripts source this with `source "$(dirname "$0")/common.sh"`.
+
+**.gitignore**
+- Added `.env` entry so the populated env file is never accidentally committed.
+
+**Why:** Every wrapper script needed `--manager`, `--network`, and `--source` passed on every invocation. Without a shared config file, users had to repeat the same long values on every command. The `.env` / `common.sh` pattern is the standard bash approach: set once, source everywhere, and keep secrets out of version control.
+
+**BREAKING:** None — no existing scripts were modified.
+
+**Test results:** `bash scripts/check_claims.sh` → OK; `shellcheck scripts/common.sh` → clean (no warnings).
+
+## 2026-12-19 — scripts/vote-wrapper-166 (Issue #166)
+
+### Changes
+
+**scripts/vote.sh** — New executable wrapper script around
+`stellar contract invoke ... -- vote`.
+
+- Accepts `--manager`, `--source` (CLI key name that signs), `--network`
+  (default `testnet`), `--voter`, `--proposal-id`, and `--approve true|false`,
+  plus `--opt=value` forms and `-h/--help`.
+- Validates required options, rejects non-boolean `--approve` values and
+  non-numeric proposal IDs before invoking the CLI.
+- Checks that the `stellar` binary is installed.
+- Invokes the contract exactly as documented in README.md Usage section 3:
+  `vote --voter <ADDR> --proposal_id <ID> --approve <BOOL>`.
+- Prints a success line, or the CLI error output followed by a human-readable
+  hint for known contract errors (`ProposalNotFound`, `VotingClosed`,
+  `VotingPeriodEnded`/`VotingStillActive`, `AlreadyVoted`, `HasDelegated`,
+  `NotInitialized`).
+
+**Why:** Voting requires the caller to sign with the voter's key and pass the
+exact argument names expected by `vote(voter, proposal_id, approve)`. The raw
+invoke command is long and easy to get wrong (wrong flag name, missing
+`--source`, `--approve` given as `yes`). The wrapper centralizes the correct
+invocation, validates inputs up front, and turns contract error codes into
+plain-language hints so a voter can self-diagnose failures such as double
+voting or voting after the window closed.
+
+**BREAKING:** None. New script only; no existing scripts or contract sources
+were modified.
+
+**Test results:** `bash scripts/vote.sh --help` prints usage and exits 0;
+missing/invalid options (`--proposal-id x`, `--approve maybe`, absent
+required flags) exit non-zero with an ERROR line; `stellar`-missing path
+exits non-zero with the install hint; `bash -n scripts/vote.sh` clean;
+`shellcheck scripts/vote.sh` clean. No Rust files were
+touched. For the record, on this branch `cargo fmt --all -- --check` passes,
+while `cargo clippy ... -D warnings` and `cargo test --workspace` fail for
+pre-existing reasons in `contracts/upgrade-manager/src/test.rs` on `main`:
+`proptest` is referenced (test.rs:4400, 4427, 4560) but absent from
+dev-dependencies, a `Config` initializer (test.rs:4415) omits the required
+`proposal_min_interval` field, and two imports (test.rs:4398-4399) are unused.
+Fixing those is out of scope for this PR.
+
+Closes #166
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e

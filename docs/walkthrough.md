@@ -9,7 +9,7 @@ expiry, and execution.
 
 ## Prerequisites
 
-- Stellar CLI v22+ — https://developers.stellar.org/docs/tools/developer-tools/stellar-cli
+- Stellar CLI v22+ — https://developers.stellar.org/docs/tools/stellar-cli
 - Rust with `wasm32v1-none` target:
   ```bash
   rustup target add wasm32v1-none

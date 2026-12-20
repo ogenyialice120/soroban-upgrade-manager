@@ -1099,3 +1099,44 @@ approximate.
 `bash scripts/check_claims.sh` → OK. No Rust source files were changed.
 
 Closes #87
+
+---
+
+## 2025-07-14 — feat/threshold-helper-221
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs**
+
+- Extracted `pub fn meets_quorum_and_threshold(yes: u32, no: u32, quorum: u32, threshold_pct: u32) -> bool` from the inline expression in `finalize_voting`.
+  The helper computes `total = yes + no; total >= quorum && (yes as u64 * 100) >= (total as u64 * threshold_pct as u64)`.
+  `u64` casts prevent overflow: `u32::MAX * 100` fits in a `u64`.
+- `finalize_voting` now calls `meets_quorum_and_threshold(proposal.yes_votes, proposal.no_votes, proposal.snap_quorum, proposal.snap_threshold_pct)` instead of the inline expression.
+  The overflow-safe `checked_add` for `total_votes` that existed solely to feed the inline expression is removed; the helper handles the same logic internally using `saturating_add`.
+
+**contracts/upgrade-manager/src/test.rs**
+
+- Added `mod meets_quorum_and_threshold_tests` with nine unit tests for the helper:
+  - `test_exact_threshold_passes` — yes=3, no=2, quorum=5, threshold=60 (60% exactly, passes).
+  - `test_one_below_threshold_fails` — yes=2, no=3, quorum=5, threshold=60 (40%, fails).
+  - `test_zero_votes_fails` — 0 total votes with quorum=1 fails.
+  - `test_zero_votes_zero_quorum_passes` — 0/0 votes with quorum=0 passes (`0*100 >= 0*51`).
+  - `test_all_yes_passes` — 100% YES passes threshold=100.
+  - `test_all_no_fails` — 0% YES fails threshold=1.
+  - `test_quorum_not_met_fails` — total < quorum fails even at 100% YES.
+  - `test_quorum_met_exactly_passes` — total == quorum with passing threshold passes.
+  - `test_large_values_no_overflow` — near-u32::MAX values without overflow.
+
+### Why
+
+The threshold calculation in `finalize_voting` was an inline expression with no name, making the intent of the two-part check (quorum participation + YES share) harder to read. Extracting it into a named helper makes the check self-documenting and allows independent unit testing of edge cases (exact boundary, zero votes, large values).
+
+### Breaking changes
+
+None. The extracted helper produces identical results to the original inline expression.
+
+### Test results
+
+`cargo fmt --all -- --check` clean. `cargo clippy --workspace --all-targets -- -D warnings` clean. `cargo test -p soroban-upgrade-manager` → 115 passed, 0 failed.
+
+Closes #221

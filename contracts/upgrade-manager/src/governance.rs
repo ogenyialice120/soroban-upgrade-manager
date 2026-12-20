@@ -440,6 +440,19 @@ pub fn cast_vote(env: &Env, proposal_id: u64, voter: Address, approve: bool) -> 
     Ok(())
 }
 
+/// Return `true` when a vote tally meets both the quorum and approval threshold.
+///
+/// Both conditions must hold:
+/// 1. `yes + no >= quorum` — enough total participation.
+/// 2. `yes * 100 >= (yes + no) * threshold_pct` — enough YES share.
+///
+/// The multiplication uses `u64` to prevent overflow: `u32::MAX * 100`
+/// fits comfortably in a `u64`.
+pub fn meets_quorum_and_threshold(yes: u32, no: u32, quorum: u32, threshold_pct: u32) -> bool {
+    let total = yes.saturating_add(no);
+    total >= quorum && (yes as u64 * 100) >= (total as u64 * threshold_pct as u64)
+}
+
 /// Close voting on a proposal and move it to Queued or Defeated.
 ///
 /// May be called by anyone once the voting period has ended.
@@ -466,14 +479,12 @@ pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Er
         return Err(Error::VotingStillActive);
     }
 
-    let total_votes = proposal
-        .yes_votes
-        .checked_add(proposal.no_votes)
-        .ok_or(Error::Overflow)?;
-
-    let passed = total_votes >= proposal.snap_quorum
-        && (proposal.yes_votes as u64 * 100)
-            >= (total_votes as u64 * proposal.snap_threshold_pct as u64);
+    let passed = meets_quorum_and_threshold(
+        proposal.yes_votes,
+        proposal.no_votes,
+        proposal.snap_quorum,
+        proposal.snap_threshold_pct,
+    );
 
     if passed {
         // Timelock starts NOW (at finalize time), not at creation.

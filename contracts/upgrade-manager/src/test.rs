@@ -3337,3 +3337,101 @@ mod tests {
         });
     }
 }
+
+// -----------------------------------------------------------------------
+// Unit tests for the meets_quorum_and_threshold helper (issue #221)
+// -----------------------------------------------------------------------
+
+#[cfg(test)]
+mod meets_quorum_and_threshold_tests {
+    use crate::governance::meets_quorum_and_threshold;
+
+    /// Exact 60 % — yes=3, no=2, quorum=5, threshold=60. Must pass.
+    #[test]
+    fn test_exact_threshold_passes() {
+        assert!(
+            meets_quorum_and_threshold(3, 2, 5, 60),
+            "60% YES with quorum=5 and threshold=60 must pass"
+        );
+    }
+
+    /// One below threshold — yes=2, no=3, quorum=5, threshold=60. Must fail.
+    #[test]
+    fn test_one_below_threshold_fails() {
+        assert!(
+            !meets_quorum_and_threshold(2, 3, 5, 60),
+            "40% YES must not pass a 60% threshold"
+        );
+    }
+
+    /// Zero votes never satisfy a non-zero quorum.
+    #[test]
+    fn test_zero_votes_fails() {
+        assert!(
+            !meets_quorum_and_threshold(0, 0, 1, 51),
+            "0 total votes must not meet quorum=1"
+        );
+    }
+
+    /// Zero votes with quorum=0: quorum is satisfied but threshold calculation
+    /// yields 0 >= 0 (true), so result depends only on the threshold condition
+    /// with yes=0, total=0: 0*100 >= 0*threshold → 0 >= 0 → true.
+    #[test]
+    fn test_zero_votes_zero_quorum_passes() {
+        assert!(
+            meets_quorum_and_threshold(0, 0, 0, 51),
+            "0/0 votes with quorum=0 passes (0*100 >= 0*51)"
+        );
+    }
+
+    /// All YES votes — 100 % approval always exceeds any threshold ≤ 100.
+    #[test]
+    fn test_all_yes_passes() {
+        assert!(
+            meets_quorum_and_threshold(5, 0, 1, 100),
+            "100% YES must pass threshold=100"
+        );
+    }
+
+    /// All NO votes — 0 % approval never passes any positive threshold.
+    #[test]
+    fn test_all_no_fails() {
+        assert!(
+            !meets_quorum_and_threshold(0, 5, 1, 1),
+            "0% YES must not pass threshold=1"
+        );
+    }
+
+    /// Quorum not met even though threshold would pass: total < quorum → fail.
+    #[test]
+    fn test_quorum_not_met_fails() {
+        // yes=10, no=0 → 100% YES, but total=10 < quorum=11.
+        assert!(
+            !meets_quorum_and_threshold(10, 0, 11, 51),
+            "total votes below quorum must fail even at 100% YES"
+        );
+    }
+
+    /// Quorum met exactly (total == quorum) with threshold satisfied: pass.
+    #[test]
+    fn test_quorum_met_exactly_passes() {
+        // yes=3, no=0 → quorum=3 exactly, 100% YES > 51% threshold.
+        assert!(
+            meets_quorum_and_threshold(3, 0, 3, 51),
+            "total==quorum exactly with passing threshold must pass"
+        );
+    }
+
+    /// Large u32 values must not overflow: u32::MAX * 100 fits in u64.
+    #[test]
+    fn test_large_values_no_overflow() {
+        // yes = u32::MAX / 2 + 1, no = u32::MAX / 2 → just above 50% YES.
+        let yes = u32::MAX / 2 + 1;
+        let no = u32::MAX / 2;
+        // quorum = 1 (easily satisfied), threshold = 50.
+        assert!(
+            meets_quorum_and_threshold(yes, no, 1, 50),
+            "just-above-50% YES with large u32 values must pass threshold=50"
+        );
+    }
+}

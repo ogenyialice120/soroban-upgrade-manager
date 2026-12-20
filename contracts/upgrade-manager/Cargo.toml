@@ -27,6 +27,7 @@ feature-add-target = { path = "../feature-add-target" }
 storage-preserve-target = { path = "../storage-preserve-target" }
 bad-target = { path = "../bad-target" }
 sha2 = "0.10.9"
+proptest = "1"
 
 [features]
 testutils = ["soroban-sdk/testutils"]

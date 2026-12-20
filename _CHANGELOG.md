@@ -1184,3 +1184,33 @@ As new example targets were added (counter, token, admin, migration, feature-add
 `bash scripts/check_claims.sh` → OK. No Rust source files were changed.
 
 Closes #139
+
+---
+
+## 2026-12-20 — refactor/test-ttl-helpers (Issue #219)
+
+### Changes
+
+**contracts/upgrade-manager/src/test.rs** — Extracted shared TTL/ledger helpers and removed duplicated bump-and-advance boilerplate.
+
+- Added file-root helpers: `bump_ttls(env, cid, proposal_id)` (manager instance TTL + the proposal's persistent TTL), `bump_target_ttl(env, target)`, `bump_instance_ttl(env, cid)`, `advance_ledger(env, cid, proposal_id, ledgers)` (bump + ledger advance), `advance_ledger_with_target(...)` (also bumps an optional target contract's instance TTL) and `advance_instance_ledger(env, cid, ledgers)` for advances where no proposal entry exists yet.
+- Rewrote `advance_past_voting` and `advance_past_timelock` as one-line wrappers over `advance_ledger`; deleted the now-redundant `bump_ttl_for_advance` and `bump_triple_target_ttls` helpers and the local `extend_ttls` closures.
+- Replaced ~50 inline `const BUMP` + `as_contract { extend_ttl }` + `ledger().with_mut(...)` blocks across the main test module and every target-integration module with calls to the shared helpers. Net effect: roughly 380 lines of duplicated test scaffolding removed. The token-target module keeps one explicit block for its extra `balance` persistent-key TTL bump.
+- Fixed pre-existing compile errors in the suite so `cargo test --workspace` runs again: added the missing sixth argument (`&0u32` proposal_min_interval) to `initialize`/`update_config` calls, added `proposal_min_interval: 0` to the three inline `Config` literals, and removed an invalid `.unwrap()` on the unit-returning `vote` client call.
+- Fixed `test_event_vote_cast_data`, which could never pass: it decoded the `vote_cast` payload as `(u64, Address, bool)` although `emit_vote_cast` publishes `(proposal_id, voter, approve, weight)`, and it expected both events from a single `env.events().all()` read even though the SDK only returns the most recent call's events. The test now decodes `(u64, Address, bool, u32)` and captures each vote's event right after that vote, also asserting the weight.
+
+**contracts/upgrade-manager/Cargo.toml / Cargo.lock** — Added the missing `proptest` dev-dependency required by the existing `validate_config_proptest` module, which previously failed to compile (`unresolved crate proptest`).
+
+### Why
+
+Every test that advanced the ledger reproduced the same three-step dance: bump the manager's instance TTL, bump the proposal's persistent TTL, then increment the ledger sequence, with a locally re-declared `BUMP` constant (values 30_000/50_000/100_000) each time. That duplication obscured what each test actually asserts and invited drift (some copies bumped only instance storage). The branch also unblocks the test suite itself: on `main`, `cargo test --workspace` failed to compile for the reasons listed above, so none of the 159 tests could run.
+
+**BREAKING** — none. Contract source files (`lib.rs`, `governance.rs`, `timelock.rs`, `types.rs`) are untouched; only test code and the test-only dev-dependency changed.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
+
+Closes #219

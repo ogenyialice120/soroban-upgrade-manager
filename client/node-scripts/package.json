@@ -1,0 +1,14 @@
+{
+  "name": "soroban-upgrade-manager-scripts",
+  "version": "0.1.0",
+  "description": "Node.js client scripts for the Soroban Upgrade Manager",
+  "scripts": {
+    "list-proposals": "node list_proposals.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "12.3.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

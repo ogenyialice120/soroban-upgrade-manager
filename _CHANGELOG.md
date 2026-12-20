@@ -813,3 +813,27 @@ every term back to the code where it is enforced.
 **BREAKING:** None. New documentation file only; no contract source changes.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2025-07-14 — feat/list-proposals-182
+
+### Changes
+
+**client/node-scripts/list_proposals.js** (new file)
+- Read-only Node.js script using `@stellar/stellar-sdk`.
+- Iterates proposal IDs from 0, calls `get_proposal` via simulation.
+- Stops on `ProposalNotFound` (error code 3).
+- Prints a table: ID, status, yes_votes, no_votes, target, description.
+- Reads `CONTRACT_ID`, `RPC_URL`, `NETWORK_PASSPHRASE` from env vars.
+
+**client/node-scripts/package.json** (new file)
+- Pins `@stellar/stellar-sdk@12.3.0`.
+
+**client/node-scripts/README.md** (new file)
+- Documents env vars, installation, and usage.
+
+**Why:** No read-only monitoring script existed. This lets operators inspect
+all proposals without submitting transactions.
+
+Closes #182

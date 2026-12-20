@@ -813,3 +813,30 @@ every term back to the code where it is enforced.
 **BREAKING:** None. New documentation file only; no contract source changes.
 
 **Test results:** `bash scripts/check_claims.sh` → OK.
+
+---
+
+## 2025-07-14 — feat/typescript-bindings-179
+
+### Changes
+
+**client/typescript-bindings/src/index.ts** (new file)
+- Typed `UpgradeManagerClient` class covering all 12 contract functions.
+- Read methods use simulation only (no transaction submission).
+- Write methods build, simulate, sign, and submit transactions.
+
+**client/typescript-bindings/package.json** (new file)
+- Pins `@stellar/stellar-sdk@12.3.0` and `typescript@5.4.5`.
+
+**client/typescript-bindings/tsconfig.json** (new file)
+- Strict TypeScript config targeting ES2020 CommonJS.
+
+**client/typescript-bindings/README.md** (new file)
+- Documents generation process (`stellar contract bindings typescript` command),
+  installation, build, and usage example.
+
+**Why:** No TypeScript bindings existed for the upgrade manager. This lets
+JavaScript/TypeScript developers interact with the contract type-safely and
+documents how to regenerate bindings after contract changes.
+
+Closes #179

@@ -30,6 +30,19 @@
 
 set -euo pipefail
 
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+NC='\033[0m'
+if [[ ! -t 1 ]]; then RED=''; GREEN=''; NC=''; fi
+
+trap 'printf "%bError on line %s%b\n" "${RED}" "${LINENO}" "${NC}" >&2' ERR
+
+# Prerequisite check
+if ! command -v cargo &>/dev/null; then
+    printf '%bError: cargo not found. Install Rust from https://rustup.rs/%b\n' "${RED}" "${NC}" >&2
+    exit 1
+fi
+
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURE_DIR="$REPO_ROOT/contracts/upgrade-manager/tests/fixtures"
 MANIFEST="$REPO_ROOT/contracts/example-target/Cargo.toml"
@@ -38,6 +51,12 @@ TOOLCHAIN="+1.88.0"
 echo "[build_fixtures] Repo root:    $REPO_ROOT"
 echo "[build_fixtures] Fixture dir:  $FIXTURE_DIR"
 echo "[build_fixtures] Toolchain:    $TOOLCHAIN"
+
+# Check that the manifest exists before attempting to build
+if [[ ! -f "$MANIFEST" ]]; then
+    printf '%bError: Cargo.toml not found at expected path: %s%b\n' "${RED}" "$MANIFEST" "${NC}" >&2
+    exit 1
+fi
 
 # Ensure the toolchain and wasm32 target are available.
 rustup install 1.88.0 2>/dev/null || true
@@ -76,4 +95,4 @@ sha256sum target_v1.wasm target_v2.wasm > SHA256SUMS
 echo "[build_fixtures] Wrote SHA256SUMS:"
 cat SHA256SUMS
 
-echo "[build_fixtures] Done."
+printf '%b[build_fixtures] Done.%b\n' "${GREEN}" "${NC}"

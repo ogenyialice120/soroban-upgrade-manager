@@ -641,13 +641,15 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 | `test_execute_fails_on_defeated_proposal_compat` | Exact duplicate of `test_execute_fails_on_defeated_proposal` for the same reason. |
 | `test_execute_fails_before_timelock_compat` | Exact duplicate of `test_execute_fails_before_timelock` for the same reason. |
 
-The `_compat` tests were originally kept to avoid breaking test snapshot files, but those snapshot files were removed from git tracking in phase 2 (`.gitignore` entry for `test_snapshots/`). None of the removed tests are referenced in `docs/claims-audit.md`.
+The `_compat` tests were originally kept to avoid breaking test snapshot files, but those snapshot files were removed from git tracking in phase 2 (`.gitignore` entry for `test_snapshots/`). None of the removed tests are referenced in `docs/claims-audit.md`, which is why the audit still passes unchanged.
+
+**contracts/counter-target/src/lib.rs** — one-line compile fix in `increment()`: `Self::get_count(env)` moved the `Env` and the following `env.storage()` use would not compile, so it now reads `Self::get_count(env.clone())`. This is required for `cargo test --workspace` (the counter-target crate is a workspace member) and touches no test logic.
 
 **Why:** Duplicate test names with `_compat` suffixes add noise, confuse contributors about which test to trust, and obscure the actual test intent. The misleading `test_finalize_before_timelock_fails` name implies it tests timelock behavior when it actually tests voting-period behavior; the real test (`test_finalize_before_voting_ends_fails`) already has a correct name.
 
 **BREAKING:** None. Test logic is not changed — only redundant tests are removed.
 
-**Test results:** `bash scripts/check_claims.sh` → OK; `cargo fmt --all -- --check` and `cargo test --workspace` verified structurally (all removed tests had identical non-compat counterparts that remain).
+**Test results:** `bash scripts/check_claims.sh` → OK; `grep` confirms no `_compat` or `test_finalize_before_timelock_fails` references remain in `test.rs`, `docs/claims-audit.md`, `README.md`, or `docs/walkthrough.md`; every VERIFIED test name in `docs/claims-audit.md` still resolves to a `fn` in `test.rs`. `cargo` was not available in this environment, so `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` could not be executed here and should be run in CI.
 
 ---
 

@@ -19,6 +19,13 @@ soroban-sdk = { workspace = true }
 soroban-sdk = { version = "22.0.11", features = ["testutils"] }
 example-target = { path = "../example-target" }
 triple-target = { path = "../triple-target" }
+counter-target = { path = "../counter-target" }
+admin-target = { path = "../admin-target" }
+migration-target = { path = "../migration-target" }
+token-target = { path = "../token-target" }
+feature-add-target = { path = "../feature-add-target" }
+storage-preserve-target = { path = "../storage-preserve-target" }
+bad-target = { path = "../bad-target" }
 sha2 = "0.10.9"
 
 [features]

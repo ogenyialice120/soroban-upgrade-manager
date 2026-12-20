@@ -622,23 +622,6 @@ mod tests {
         assert_eq!(client.finalize(&id), ProposalStatus::Queued);
     }
 
-    // Keep old snapshot-compatible test name.
-    #[test]
-    fn test_finalize_before_timelock_fails() {
-        let env = Env::default();
-        env.mock_all_auths();
-        let cid = env.register(UpgradeManager, ());
-        let client = UpgradeManagerClient::new(&env, &cid);
-        let admin = Address::generate(&env);
-        client.initialize(&admin, &100u32, &17_280u32, &3u32, &51u32);
-        let target = Address::generate(&env);
-        let id = client.propose_upgrade(&admin, &target, &zero_hash(&env), &title(&env, "v2"), &desc(&env, "v2"), &zero_hash(&env));
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        assert_eq!(client.try_finalize(&id), Err(Ok(Error::VotingStillActive)));
-    }
-
     #[test]
     fn test_finalize_passes_with_quorum() {
         let (env, admin, cid, client) = setup();
@@ -1159,40 +1142,6 @@ mod tests {
         manager.execute(&pid);
 
         assert_eq!(manager.get_proposal(&pid).status, ProposalStatus::Executed);
-    }
-
-    // Backward-compatible test names preserved for existing snapshot files.
-    #[test]
-    fn test_execute_fails_on_active_proposal_compat() {
-        let (env, admin, _cid, client) = setup();
-        let target = env.register(MockTarget, ());
-        let id = client.propose_upgrade(&admin, &target, &zero_hash(&env), &title(&env, "v2"), &desc(&env, "v2"), &zero_hash(&env));
-        assert_eq!(client.try_execute(&id), Err(Ok(Error::NotQueued)));
-    }
-
-    #[test]
-    fn test_execute_fails_on_defeated_proposal_compat() {
-        let (env, admin, cid, client) = setup();
-        let target = env.register(MockTarget, ());
-        let id = client.propose_upgrade(&admin, &target, &zero_hash(&env), &title(&env, "v2"), &desc(&env, "v2"), &zero_hash(&env));
-        client.vote(&Address::generate(&env), &id, &true);
-        client.vote(&Address::generate(&env), &id, &true);
-        advance_past_voting(&env, &cid, id);
-        assert_eq!(client.finalize(&id), ProposalStatus::Defeated);
-        assert_eq!(client.try_execute(&id), Err(Ok(Error::NotQueued)));
-    }
-
-    #[test]
-    fn test_execute_fails_before_timelock_compat() {
-        let (env, admin, cid, client) = setup();
-        let target = env.register(MockTarget, ());
-        let id = client.propose_upgrade(&admin, &target, &zero_hash(&env), &title(&env, "v2"), &desc(&env, "v2"), &zero_hash(&env));
-        for _ in 0..3 {
-            client.vote(&Address::generate(&env), &id, &true);
-        }
-        advance_past_voting(&env, &cid, id);
-        client.finalize(&id);
-        assert_eq!(client.try_execute(&id), Err(Ok(Error::TimelockNotExpired)));
     }
 
     // -----------------------------------------------------------------------

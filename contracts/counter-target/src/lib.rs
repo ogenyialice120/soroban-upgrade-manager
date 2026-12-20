@@ -49,7 +49,7 @@ impl CounterTarget {
     /// Increase the count by 1 (by 2 with the `v2` feature flag) and return
     /// the new count.
     pub fn increment(env: Env) -> u32 {
-        let count = Self::get_count(env);
+        let count = Self::get_count(env.clone());
         let new_count = count.saturating_add(increment_delta());
         env.storage()
             .instance()

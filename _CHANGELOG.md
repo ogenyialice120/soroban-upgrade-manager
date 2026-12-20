@@ -710,3 +710,21 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+
+## 2026-12-20 — feature/idempotent-wrapper-scripts
+
+### Changes
+
+**scripts/deploy.sh** (new file) — Deploy the upgrade-manager contract. Idempotency: checks `.env` for an existing `CONTRACT_ID` and skips deployment if found. Writes the returned contract ID to `.env` on success. Supports `--dry-run`.
+
+**scripts/propose.sh** (new file) — Propose an upgrade. Idempotency: checks `.env` for an existing `PROPOSAL_ID` and skips if found. Writes the returned proposal ID to `.env` on success. Supports `--dry-run`.
+
+**scripts/vote.sh** (new file) — Cast a vote on a proposal. Idempotency: catches the `AlreadyVoted` contract error and exits successfully rather than failing. Supports `--dry-run`.
+
+**scripts/finalize.sh** (new file) — Finalize the voting period. Idempotency: catches the `ProposalFinalized` contract error and exits successfully if already finalized. Supports `--dry-run`.
+
+**scripts/execute.sh** (new file) — Execute a queued proposal. Idempotency: catches the `ProposalFinalized` contract error and exits successfully if already executed. Supports `--dry-run`.
+
+**Why:** Multi-step upgrade workflows can be interrupted at any stage. Without idempotency, re-running a script after a partial failure risks double-deployment or duplicate proposals. Each script now detects completed steps and skips them safely. All scripts also support `--dry-run` to print the command without executing it.
+
+**Test results:** All five scripts pass shellcheck. `--help` prints usage. `--dry-run` prints `[DRY RUN] would execute: ...` without calling stellar.

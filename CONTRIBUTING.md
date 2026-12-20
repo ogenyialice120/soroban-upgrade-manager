@@ -105,6 +105,7 @@ Before pushing the "Create Pull Request" button, double-check that your branch f
 * [ ] Your commit messages are clear, concise, and explain the *why* behind the change.
 * [ ] The PR description references any related active issues (e.g., `Closes #12`).
 * [ ] A new dated entry has been appended to `_CHANGELOG.md`.
+* [ ] If your PR changes contract source files (`governance.rs`, `timelock.rs`, `lib.rs`, `types.rs`), you have worked through the [Security Review Checklist](docs/security-review-checklist.md) and all applicable items are satisfied.
 
 ---
 

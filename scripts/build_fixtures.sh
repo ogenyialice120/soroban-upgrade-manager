@@ -4,7 +4,13 @@
 # Build the v1 and v2 WASM binaries for example-target and write them
 # to contracts/upgrade-manager/tests/fixtures/.
 #
-# Usage (from repo root):
+# Usage:
+#   bash scripts/build_fixtures.sh [--help]
+#
+# Arguments:
+#   --help    Show this help message and exit
+#
+# Example:
 #   bash scripts/build_fixtures.sh
 #
 # To regenerate committed fixtures after changing example-target source:
@@ -24,24 +30,43 @@
 # fixtures match SHA256SUMS. Rebuilding on another machine may produce
 # different bytes (build paths are embedded), so a checksum match is the
 # only check performed in CI.
-#
-#   rustup install 1.88.0
-#   rustup target add wasm32v1-none --toolchain 1.88.0
 
 set -euo pipefail
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-NC='\033[0m'
-if [[ ! -t 1 ]]; then RED=''; GREEN=''; NC=''; fi
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+show_help() {
+    cat <<EOF
+Usage: $(basename "$0") [--help]
 
-trap 'printf "%bError on line %s%b\n" "${RED}" "${LINENO}" "${NC}" >&2' ERR
+Build v1 and v2 WASM fixtures for the example-target contract and write
+them to contracts/upgrade-manager/tests/fixtures/.
 
-# Prerequisite check
-if ! command -v cargo &>/dev/null; then
-    printf '%bError: cargo not found. Install Rust from https://rustup.rs/%b\n' "${RED}" "${NC}" >&2
-    exit 1
-fi
+Also regenerates the SHA256SUMS file used by CI drift detection.
+
+Arguments:
+  --help    Show this help message and exit
+
+Toolchain:
+  Requires Rust 1.88.0 and the wasm32v1-none target.
+  The script installs them automatically via rustup if needed.
+
+Example:
+  # Build and commit updated fixtures
+  bash scripts/build_fixtures.sh
+  git add contracts/upgrade-manager/tests/fixtures/
+  git commit -m "chore: regenerate example-target fixture WASMs"
+EOF
+}
+
+# Parse --help before anything else
+for arg in "$@"; do
+    if [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+        show_help
+        exit 0
+    fi
+done
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURE_DIR="$REPO_ROOT/contracts/upgrade-manager/tests/fixtures"

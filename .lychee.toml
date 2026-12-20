@@ -1,0 +1,37 @@
+# .lychee.toml — configuration for the lychee link checker
+# https://github.com/lycheeverse/lychee
+#
+# Run locally:
+#   cargo install lychee
+#   lychee --config .lychee.toml '**/*.md'
+#
+# Or using the Docker image:
+#   docker run --rm -v $(pwd):/input lycheeverse/lychee /input --config /input/.lychee.toml '**/*.md'
+
+# --- Scope ---
+# Only check Markdown files; skip generated/binary artefacts.
+include_fragments = true
+
+# --- Timeouts and retries (be kind to external servers) ---
+timeout = 30     # seconds per request
+max_retries = 3
+retry_wait_time = 5  # seconds between retries
+
+# --- Exclude patterns ---
+# Stellar Expert testnet explorer links: these are testnet transaction links
+# that may be reset when the testnet resets. They are excluded from checking
+# to prevent flaky CI.
+# GitHub security tab requires authentication.
+# soroban-upgrade-safeguard repo may not exist yet.
+exclude = [
+    "https://stellar.expert/explorer/testnet/.*",
+    "https://github.com/ogenyialice120/soroban-upgrade-manager/security",
+    "https://github.com/eigercoin/soroban-upgrade-safeguard",
+    "https://img.shields.io/.*",
+    # Soroban testnet RPC endpoint: JSON-RPC server that only accepts POST
+    # (it answers GET with 405), so it is not checkable as a normal URL.
+    "https://soroban-testnet.stellar.org.*",
+]
+
+# Accept these status codes as valid (some servers return 206, 429 etc.)
+accept = [200, 206]

@@ -1,91 +1,127 @@
 #!/usr/bin/env bash
 # scripts/finalize.sh
 #
-# Finalize the voting period of a proposal.
-#
-# Idempotency: re-running after a successful finalize is safe; the contract
-# will return ProposalFinalized if already finalized, and the script exits
-# successfully in that case.
+# Wrapper around `stellar contract invoke … -- finalize` for the
+# Soroban Upgrade Manager contract.
 #
 # Usage:
-#   bash scripts/finalize.sh --contract-id ID --proposal-id NUM \
-#       --source KEY --network NET [--dry-run]
+#   bash scripts/finalize.sh --manager <CONTRACT_ID> \
+#                             --network  <NETWORK>     \
+#                             --proposal-id <ID>
 #
-# Options:
-#   --contract-id   Upgrade-manager contract ID
-#   --proposal-id   Numeric proposal ID
-#   --source        Stellar key name or address
-#   --network       Network (e.g. testnet, mainnet, futurenet)
-#   --dry-run       Print the stellar command without executing it
-#   --help          Show this help message and exit
+# The result printed by the Stellar CLI is the new ProposalStatus value,
+# either "Queued" (the proposal passed and is waiting for the timelock) or
+# "Defeated" (the proposal failed to meet quorum or the approval threshold).
+#
+# finalize does not require --source because anyone can call it.
+#
+# Example:
+#   bash scripts/finalize.sh \
+#     --manager CCSOYARHTTTE6I5WT27EHGQEHZZMNI6KNT6SCTWDYIK6TDJ3HA3RLYDW \
+#     --network testnet \
+#     --proposal-id 0
 
 set -euo pipefail
 
-SCRIPT_NAME="$(basename "$0")"
-CONTRACT_ID=""
-PROPOSAL_ID=""
-SOURCE=""
+# ---------------------------------------------------------------------------
+# Defaults
+# ---------------------------------------------------------------------------
+MANAGER=""
 NETWORK=""
-DRY_RUN=false
+PROPOSAL_ID=""
 
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
 usage() {
-    cat <<EOF
-Usage: $SCRIPT_NAME --contract-id ID --proposal-id NUM \
-    --source KEY --network NET [--dry-run]
+  cat <<EOF
+Usage: $(basename "$0") --manager <CONTRACT_ID> --network <NETWORK> --proposal-id <ID>
 
-Finalize the voting period of a proposal.
+Finalize a proposal on the Soroban Upgrade Manager contract and print the
+resulting ProposalStatus: Queued (passed) or Defeated (failed).
 
-Idempotency: if the proposal is already finalized (ProposalFinalized error
-from the contract), the script prints a notice and exits successfully.
-Re-running after a successful finalize is safe.
+Required arguments:
+  --manager      <CONTRACT_ID>   Stellar contract ID of the upgrade-manager.
+  --network      <NETWORK>       Stellar network name (e.g. testnet, mainnet).
+  --proposal-id  <ID>            Numeric ID of the proposal to finalize.
 
 Options:
-  --contract-id   Upgrade-manager contract ID
-  --proposal-id   Numeric proposal ID
-  --source        Stellar key name or address
-  --network       Network (e.g. testnet, mainnet, futurenet)
-  --dry-run       Print the stellar command without executing it
-  --help          Show this help message and exit
+  --help         Show this help message and exit.
+
+Notes:
+  - finalize can be called by anyone; no --source key is needed.
+  - The voting period must have ended before finalize succeeds.
+  - The result is printed verbatim from the Stellar CLI output.
+
+Example:
+  bash scripts/finalize.sh \\
+    --manager CCSOYARHTTTE6I5WT27EHGQEHZZMNI6KNT6SCTWDYIK6TDJ3HA3RLYDW \\
+    --network testnet \\
+    --proposal-id 0
 EOF
 }
 
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
 while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --contract-id)   CONTRACT_ID="$2"; shift 2 ;;
-        --proposal-id)   PROPOSAL_ID="$2"; shift 2 ;;
-        --source)        SOURCE="$2";      shift 2 ;;
-        --network)       NETWORK="$2";     shift 2 ;;
-        --dry-run)       DRY_RUN=true;     shift   ;;
-        --help)          usage; exit 0              ;;
-        *)
-            echo "Unknown option: $1" >&2
-            usage >&2
-            exit 1
-            ;;
-    esac
+  case "$1" in
+    --manager)
+      MANAGER="$2"
+      shift 2
+      ;;
+    --network)
+      NETWORK="$2"
+      shift 2
+      ;;
+    --proposal-id)
+      PROPOSAL_ID="$2"
+      shift 2
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown argument: $1" >&2
+      echo "Run '$(basename "$0") --help' for usage." >&2
+      exit 1
+      ;;
+  esac
 done
 
-if [[ -z "$CONTRACT_ID" || -z "$PROPOSAL_ID" || -z "$SOURCE" || -z "$NETWORK" ]]; then
-    echo "Error: --contract-id, --proposal-id, --source, and --network are all required." >&2
-    usage >&2
-    exit 1
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+MISSING=()
+[[ -z "$MANAGER"     ]] && MISSING+=("--manager")
+[[ -z "$NETWORK"     ]] && MISSING+=("--network")
+[[ -z "$PROPOSAL_ID" ]] && MISSING+=("--proposal-id")
+
+if [[ ${#MISSING[@]} -gt 0 ]]; then
+  echo "ERROR: Missing required argument(s): ${MISSING[*]}" >&2
+  echo "Run '$(basename "$0") --help' for usage." >&2
+  exit 1
 fi
 
-CMD=(stellar contract invoke --id "$CONTRACT_ID" --source "$SOURCE" --network "$NETWORK"
-    -- finalize_voting --proposal_id "$PROPOSAL_ID")
-
-if $DRY_RUN; then
-    echo "[DRY RUN] would execute: ${CMD[*]}"
-else
-    # Idempotency: catch ProposalFinalized error and exit gracefully
-    if OUTPUT=$("${CMD[@]}" 2>&1); then
-        echo "Voting finalized successfully."
-        echo "$OUTPUT"
-    elif grep -q "ProposalFinalized" <<< "$OUTPUT"; then
-        echo "Notice: proposal already finalized. Skipping."
-        exit 0
-    else
-        echo "$OUTPUT" >&2
-        exit 1
-    fi
+# Proposal ID must be a non-negative integer.
+if ! [[ "$PROPOSAL_ID" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: --proposal-id must be a non-negative integer, got: $PROPOSAL_ID" >&2
+  exit 1
 fi
+
+# ---------------------------------------------------------------------------
+# Invoke
+# ---------------------------------------------------------------------------
+echo "[finalize] Manager:     $MANAGER"
+echo "[finalize] Network:     $NETWORK"
+echo "[finalize] Proposal ID: $PROPOSAL_ID"
+echo "[finalize] Calling finalize …"
+
+RESULT=$(stellar contract invoke \
+  --id "$MANAGER" \
+  --network "$NETWORK" \
+  -- finalize \
+  --proposal_id "$PROPOSAL_ID")
+
+echo "[finalize] Result: $RESULT"

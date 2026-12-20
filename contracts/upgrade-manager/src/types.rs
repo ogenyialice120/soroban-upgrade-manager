@@ -4,6 +4,28 @@ use soroban_sdk::{contracterror, contracttype, Address, BytesN};
 // Storage keys
 // ---------------------------------------------------------------------------
 
+/// Storage key enum for the upgrade-manager contract.
+///
+/// ## Why no namespace prefix is needed
+///
+/// Each Soroban contract has completely isolated storage: instance storage is
+/// keyed by contract address at the host level, and persistent storage entries
+/// are likewise scoped per contract. Two different contracts can never read or
+/// write each other's storage entries, regardless of what keys they use.
+///
+/// Within a single contract, `#[contracttype]` serializes each enum variant
+/// with a unique integer discriminant, so `Admin` (discriminant 0), `Config`
+/// (discriminant 1), `Proposal` (discriminant 2), etc., can never collide with
+/// each other. The host uses the full serialized `DataKey` value—including the
+/// discriminant—as the lookup key.
+///
+/// A namespace prefix (e.g., renaming `Admin` → `UpgradeManagerAdmin`) would
+/// add no safety: the per-contract storage isolation already prevents collisions
+/// with other contracts, and the discriminant-based serialization already
+/// prevents collisions between variants within this contract.
+///
+/// **Decision:** No prefix is added. The existing `DataKey` variants are
+/// correct and unambiguous as-is.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
@@ -21,6 +43,9 @@ pub enum DataKey {
     Delegation(Address),
     /// Delegation count: number of voters delegated to `delegate`: (delegate)
     DelegationCount(Address),
+    /// Ledger sequence of the most recent successful proposal from this address.
+    /// Used to enforce the per-address proposal rate limit.
+    LastProposalLedger(Address),
 }
 
 // ---------------------------------------------------------------------------
@@ -38,6 +63,22 @@ pub const PERSISTENT_TTL_BUMP: u32 = 2_592_000;
 /// Maximum number of proposals returned by `get_proposals` in a single call.
 /// Limits gas cost of reading multiple proposal entries from storage.
 pub const MAX_PROPOSALS_PAGE_LIMIT: u32 = 50;
+
+/// Maximum allowed byte length for a proposal description.
+/// Descriptions longer than this are rejected with `Error::DescriptionTooLong`.
+pub const MAX_DESCRIPTION_LEN: u32 = 256;
+
+/// Maximum allowed byte length for a proposal title.
+/// Titles longer than this are rejected with `Error::TitleTooLong`.
+pub const MAX_TITLE_LEN: u32 = 128;
+
+/// Maximum valid value for `approval_threshold_pct` (100 = unanimous).
+/// Values above this are rejected with `Error::InvalidThreshold`.
+pub const MAX_THRESHOLD_PCT: u32 = 100;
+
+/// Minimum valid value for `approval_threshold_pct`.
+/// Zero is rejected with `Error::InvalidThreshold`.
+pub const MIN_THRESHOLD_PCT: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -61,6 +102,10 @@ pub struct Config {
     /// Votes are weighted equally (1 per address); this is the threshold of
     /// yes/(yes+no) * 100 that must be reached (e.g. 51 = simple majority).
     pub approval_threshold_pct: u32,
+    /// Minimum ledgers that must elapse between successive proposals from the
+    /// same address. Set to 0 to disable the rate limit (allow unlimited
+    /// proposals). At ~5 s/ledger, 720 ledgers ≈ 1 hour.
+    pub proposal_min_interval: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +176,38 @@ pub struct Proposal {
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
+//
+// Naming convention
+// -----------------
+// Error variants follow one of three patterns:
+//
+//   1. State errors — the proposal is in the wrong lifecycle state for the
+//      requested operation. Named after the state check that failed:
+//        VotingClosed     (code 4)  — proposal status is not Active
+//        NotQueued        (code 6)  — proposal status is not Queued
+//        ProposalFinalized(code 13) — proposal is in a terminal state
+//
+//   2. Timing errors — the proposal IS in the right state but the ledger
+//      sequence is outside the allowed window. Named after the time constraint
+//      that was violated:
+//        VotingPeriodEnded (code 16) — cast_vote called after voting_ends_at
+//        VotingStillActive (code 17) — finalize called before voting_ends_at
+//        TimelockNotExpired(code 7)  — execute called before executable_at
+//
+//      VotingClosed and VotingPeriodEnded appear similar but test different
+//      conditions. VotingClosed means the proposal left Active status (it was
+//      finalized, cancelled, or defeated). VotingPeriodEnded means the proposal
+//      is still Active but the time window for votes has passed. Both are
+//      checked inside cast_vote; the state check runs first.
+//
+//   3. Input/config errors — a parameter value was invalid. Named with
+//      the prefix Not, Already, Empty, TooLong, Invalid, or Cannot:
+//        AlreadyInitialized, AlreadyVoted, NotInitialized, NotDelegating,
+//        EmptyTitle, EmptyDescription, TitleTooLong, DescriptionTooLong,
+//        InvalidThreshold, InvalidTimelockDelay, InvalidQuorum,
+//        InvalidVotingPeriod, Overflow, Unauthorized, ProposalNotFound,
+//        ProposalDefeated, HasDelegated, CannotDelegateToSelf,
+//        ProposalRateLimitExceeded.
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -143,6 +220,8 @@ pub enum Error {
     /// The requested proposal does not exist.
     ProposalNotFound = 3,
     /// Proposal is not in the Active state; voting is closed.
+    /// Distinct from `VotingPeriodEnded`: this checks proposal *status*,
+    /// not the ledger time window.
     VotingClosed = 4,
     /// This address has already voted on the proposal.
     AlreadyVoted = 5,
@@ -150,8 +229,15 @@ pub enum Error {
     NotQueued = 6,
     /// The timelock period has not yet elapsed.
     TimelockNotExpired = 7,
-    /// Proposal did not reach the required quorum or approval threshold.
-    /// Note: finalize() returns ProposalStatus::Defeated rather than this error.
+    /// Reserved error code — never returned by any contract function.
+    ///
+    /// When a proposal fails finalization (quorum not met or threshold not
+    /// reached), `finalize()` returns `Ok(ProposalStatus::Defeated)` as a
+    /// success value rather than this error.
+    ///
+    /// This variant is kept to hold error code 8 in the on-chain ABI.
+    /// Removing it would renumber all subsequent codes (9–25 → 8–24),
+    /// breaking any off-chain client that checks error codes by integer value.
     ProposalDefeated = 8,
     /// Provided description exceeds the 256-byte limit.
     DescriptionTooLong = 9,
@@ -167,9 +253,13 @@ pub enum Error {
     NotInitialized = 14,
     /// Arithmetic overflow in ledger or vote calculation.
     Overflow = 15,
-    /// The voting period for this proposal has ended; no more votes accepted.
+    /// The voting window for this proposal has closed: `ledger.sequence() > voting_ends_at`.
+    /// The proposal is still Active but the time for casting votes has passed.
+    /// Distinct from `VotingClosed`: this checks the ledger *time window*,
+    /// not proposal status.
     VotingPeriodEnded = 16,
-    /// The voting period for this proposal has not ended yet; finalize is not allowed.
+    /// The voting period has not ended yet: `ledger.sequence() <= voting_ends_at`.
+    /// finalize() may only be called after the voting window closes.
     VotingStillActive = 17,
     /// Description must not be empty.
     EmptyDescription = 18,
@@ -185,4 +275,6 @@ pub enum Error {
     CannotDelegateToSelf = 23,
     /// Address has not delegated; nothing to revoke.
     NotDelegating = 24,
+    /// Proposer has submitted a proposal too recently; must wait proposal_min_interval ledgers.
+    ProposalRateLimitExceeded = 25,
 }

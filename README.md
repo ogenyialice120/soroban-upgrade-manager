@@ -69,21 +69,43 @@ soroban-upgrade-manager/
 │   │   │   ├── governance.rs    # Proposal creation, voting, finalization
 │   │   │   ├── timelock.rs      # Timelock enforcement helpers
 │   │   │   ├── types.rs         # Shared types, storage keys, errors
-│   │   │   └── test.rs          # Test suite (66 tests)
+│   │   │   └── test.rs          # Test suite
 │   │   ├── tests/fixtures/     # Committed example-target WASM + SHA256SUMS
 │   │   └── Cargo.toml
-│   └── example-target/          # Minimal upgradable contract for tests/walkthrough
-│       ├── src/lib.rs
-│       └── Cargo.toml
+│   ├── example-target/         # Minimal upgradable contract (reference implementation)
+│   ├── counter-target/         # Counter that increments faster in v2
+│   ├── admin-target/           # Two-role model: separate manager and admin
+│   ├── migration-target/       # Storage key migration inside upgrade()
+│   ├── token-target/           # Token balance preserved across WASM swap
+│   ├── feature-add-target/     # New function added in v2 (get_description)
+│   ├── storage-preserve-target/# Proves storage layout survives upgrade
+│   ├── triple-target/          # Three-version contract (v1 → v2 → v3)
+│   └── bad-target/             # ⚠ Anti-example: no auth check in upgrade()
 ├── scripts/
-│   └── build_fixtures.sh        # Build v1/v2 WASM fixtures
+│   └── build_fixtures.sh       # Build v1/v2 WASM fixtures
 ├── docs/
-│   └── walkthrough.md           # Step-by-step deployment guide
-├── Cargo.toml                   # Workspace manifest
+│   └── walkthrough.md          # Step-by-step deployment guide
+├── Cargo.toml                  # Workspace manifest
 ├── README.md
 ├── CONTRIBUTING.md
 └── SECURITY.md
 ```
+
+### Example Target Contracts
+
+Each contract under `contracts/` (other than `upgrade-manager`) is a self-contained example target that implements the upgrade pattern. The table below lists them all.
+
+| Contract | Path | What it demonstrates | Feature flags | Anti-example? |
+|---|---|---|---|---|
+| `example-target` | [`contracts/example-target/src/lib.rs`](contracts/example-target/src/lib.rs) | Minimal reference implementation: `__constructor(manager)`, `version()`, `upgrade()`, `get_manager()` | `v2` — `version()` returns 2 | No |
+| `counter-target` | [`contracts/counter-target/src/lib.rs`](contracts/counter-target/src/lib.rs) | Counter with `increment()`; v2 increments by 2 instead of 1; proves storage persists | `v2` — `increment()` adds 2 | No |
+| `admin-target` | [`contracts/admin-target/src/lib.rs`](contracts/admin-target/src/lib.rs) | Multi-role security model: separate upgrade authority (manager) and operational admin; admin cannot upgrade, manager cannot run admin ops | `v2` — `version()` returns 2 | No |
+| `migration-target` | [`contracts/migration-target/src/lib.rs`](contracts/migration-target/src/lib.rs) | Storage migration in `upgrade()`: copies value from `old_key` to `new_key` before swapping WASM so v2 reads from the new key | `v2` — `get_value()` reads `new_key` | No |
+| `token-target` | [`contracts/token-target/src/lib.rs`](contracts/token-target/src/lib.rs) | Tracks a token balance in persistent storage that survives a WASM swap; v2 adds `transfer()` | `v2` — adds `transfer(to, amount)` | No |
+| `feature-add-target` | [`contracts/feature-add-target/src/lib.rs`](contracts/feature-add-target/src/lib.rs) | Demonstrates adding an entirely new function in v2: `get_description()` is absent in v1 and present in v2 | `v2` — adds `get_description()`, `version()` returns 2 | No |
+| `storage-preserve-target` | [`contracts/storage-preserve-target/src/lib.rs`](contracts/storage-preserve-target/src/lib.rs) | Proves instance storage (`count`) survives a WASM upgrade; v2 adds `increment()` that reads the same key | `v2` — adds `increment()` | No |
+| `triple-target` | [`contracts/triple-target/src/lib.rs`](contracts/triple-target/src/lib.rs) | Supports three sequential upgrades (v1 → v2 → v3); proves the upgrade mechanism works repeatedly and the manager relationship is preserved across both upgrades | `v2` — returns 2; `v3` — returns 3 | No |
+| `bad-target` | [`contracts/bad-target/src/lib.rs`](contracts/bad-target/src/lib.rs) | ⚠ **Anti-example**: `upgrade()` has no `manager.require_auth()` call; anyone can replace the WASM without governance approval | None | **Yes** |
 
 ### Proposal Lifecycle
 
@@ -117,7 +139,7 @@ The voting period (`voting_period` ledgers) runs from proposal creation to
 ### Prerequisites
 
 - [Rust](https://rustup.rs/)
-- [Stellar CLI](https://developers.stellar.org/docs/tools/developer-tools/stellar-cli) (`stellar` v22+)
+- [Stellar CLI](https://developers.stellar.org/docs/tools/stellar-cli) (`stellar` v22+)
 
 ### Build
 

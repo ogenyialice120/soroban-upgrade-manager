@@ -1122,3 +1122,46 @@ this invariant. The new test proves the host enforces it in the mock environment
 --all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
 
 Closes #71
+
+---
+
+## 2026-12-20 — docs/admin-compromise-runbook-202 (Issue #202)
+
+### Changes
+
+**docs/admin-compromise-runbook.md** — New file.
+
+A step-by-step incident response runbook for a compromised admin key:
+
+- **Background:** Table of the three admin-only functions (`cancel`,
+  `update_config`, `transfer_admin`) and what each does.
+- **What the attacker CAN do:** Cancel Active/Queued proposals (including
+  post-vote Queued proposals), change governance parameters to block future
+  votes, and transfer admin to an attacker-controlled address.
+- **What the attacker CANNOT do:** Execute upgrades without a passing vote
+  (`execute` requires `Queued` status enforced by `assert_timelock_passed`),
+  vote or propose on behalf of others, or undo a completed upgrade.
+- **Immediate actions (5 steps):** Assess whether the key is still usable,
+  transfer admin to a fresh address, cancel malicious proposals, restore
+  config parameters, and rotate the compromised key.
+- **Recovery path:** Deploy a new manager, initialize it with a multisig
+  admin, update target contracts to point to the new manager, re-propose
+  any stranded upgrades.
+- **Prevention:** Use a multisig for the admin role, monitor for unexpected
+  `proposal_cancelled` events, store admin keys in hardware or an HSM, and
+  test the runbook on testnet before it is needed.
+- Cross-references to `threat-model.md` Adversary 3, `README.md` security
+  section, and the relevant source files.
+
+**Why:** The README's "Security Model & Limitations" section states that if the
+admin key is compromised the attacker can cancel legitimate proposals, but gives
+operators no actionable steps to follow. A runbook reduces response time and
+prevents incorrect actions (such as assuming the attacker can execute upgrades)
+under pressure.
+
+**BREAKING:** None — documentation only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. No Rust source files
+changed.
+
+Closes #202

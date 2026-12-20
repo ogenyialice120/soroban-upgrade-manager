@@ -19,6 +19,11 @@
 
 #![no_std]
 
+// Tests run as a native binary and need std, even though the library
+// crate is #![no_std] for the WASM target.
+#[cfg(test)]
+extern crate std;
+
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env};
 
 #[contract]
@@ -64,7 +69,7 @@ impl StoragePreserveTarget {
 #[contractimpl]
 impl StoragePreserveTarget {
     pub fn increment(env: Env) -> u32 {
-        let count = Self::get_count(env);
+        let count = Self::get_count(env.clone());
         let new_count = count.saturating_add(1);
         env.storage()
             .instance()
@@ -83,12 +88,16 @@ mod test {
     use soroban_sdk::{testutils::Address as _, Address, Env};
 
     fn v2_wasm_bytes(env: &Env) -> soroban_sdk::Bytes {
+        use std::format;
         use std::path::PathBuf;
 
         let manifest_dir =
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
         let artifact = format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));
+        // Workspace target is two levels up from the crate manifest dir.
         let wasm_path = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("..")
             .join("target")
             .join("wasm32v1-none")
             .join("release")
@@ -147,8 +156,7 @@ mod test {
         let new_count: u32 =
             env.invoke_contract(&target_id, &increment_sym, soroban_sdk::vec![&env]);
         assert_eq!(
-            new_count,
-            43,
+            new_count, 43,
             "v2 increment must read the same count key (42 + 1 = 43)"
         );
         assert_eq!(client.get_count(), 43);

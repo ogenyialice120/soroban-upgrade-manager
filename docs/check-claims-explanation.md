@@ -124,3 +124,103 @@ The correct sequence for validating claims is:
 A clean `check_claims.sh` run plus a green `cargo test` run together give
 confidence that the audit is complete, consistent, and exercised — but only
 manual review confirms that each test asserts what its claim says.
+
+---
+
+## Security perspective
+
+**A passing `check_claims.sh` does NOT prove the contract is secure.**
+
+The script proves only that the claims audit names real test functions. It says
+nothing about what those tests assert. A test function can exist, compile, and
+be referenced by the audit while containing assertions that are wrong,
+incomplete, or vacuous.
+
+### What "name existence" means and does not mean
+
+When the script validates `test_auth_cancel_without_auth_fails`, it confirms
+that a function with that name exists in `test.rs`. It does not confirm that the
+function actually calls a state-changing function without authentication and
+observes a rejection. The behavioral correctness of the test is entirely outside
+the script's scope.
+
+This gap matters most for security-critical claims, where a false sense of
+coverage is more dangerous than a known gap.
+
+### Security-critical claims requiring manual review
+
+The following claims have direct security consequences. For each, manual
+inspection of the referenced test body is necessary to confirm the assertion
+genuinely exercises the claimed behavior.
+
+**Auth enforcement**
+
+- README claim 44 — All state-changing functions fail without auth.
+  Tests: `test_auth_initialize_without_auth_fails`, `test_auth_propose_without_auth_fails`,
+  `test_auth_vote_without_auth_fails`, `test_auth_cancel_without_auth_fails`,
+  `test_auth_update_config_without_auth_fails`, `test_auth_transfer_admin_without_auth_fails`.
+- Doc Comment claim 1 — `initialize` can only be called once; admin must sign.
+  Tests: `test_initialize_twice_fails`, `test_auth_initialize_without_auth_fails`.
+- Doc Comment claim 12 — `require_admin` calls `caller.require_auth()` then
+  compares with stored admin.
+  Tests: `test_auth_cancel_non_admin_fails`, `test_auth_cancel_without_auth_fails`.
+
+**Checks-effects-interactions ordering**
+
+- Doc Comment claim 6 — `execute` sets status to `Executed` BEFORE invoking the
+  target contract, following the checks-effects-interactions pattern.
+  Test: `test_failed_upgrade_leaves_proposal_queued`.
+  Review should confirm: the status write occurs before `invoke_upgrade`, and that
+  a failed target call causes the entire transaction to revert (restoring `Queued`
+  status), not a partial state update.
+
+**Overflow protection**
+
+- Doc Comment claim 27 — `next_proposal_id` uses checked arithmetic and returns
+  `Overflow` on u64 wrap.
+  This claim is marked `REWORDED` in the audit (overflow not reachable in normal
+  operation), but the arithmetic in `governance.rs` should still be verified
+  manually to confirm `checked_add` is used rather than a wrapping `+`.
+
+**TTL / storage eviction prevention**
+
+- Doc Comment claim 25 — TTL extended on write for config, admin, proposal, and
+  vote records.
+  Test: `test_ttl_extended_on_write_and_read`.
+- Doc Comment claim 26 — TTL extended on read for proposals.
+  Test: `test_ttl_extended_on_write_and_read`.
+  Review should confirm the TTL values set are large enough to prevent eviction
+  within a realistic proposal lifecycle.
+
+**Voting period boundary**
+
+- Doc Comment claim 4 — `vote` is only allowed while
+  `ledger.sequence() <= voting_ends_at`.
+  Tests: `test_vote_at_voting_ends_at_succeeds`, `test_vote_after_voting_period_ends_fails`.
+- Doc Comment claim 17 — `cast_vote` rejects if voting period has ended.
+  Test: `test_vote_after_voting_period_ends_fails`.
+  Review should confirm the boundary condition is `<=` (inclusive) on the ending
+  ledger, and that the off-by-one is tested explicitly.
+
+**Timelock enforcement**
+
+- Doc Comment claim 22 — `assert_timelock_passed` returns `NotQueued` for
+  non-Queued proposals.
+  Test: `test_execute_fails_on_active_proposal`.
+- Doc Comment claim 23 — `assert_timelock_passed` returns `TimelockNotExpired`
+  if `current_ledger < executable_at`.
+  Tests: `test_execute_fails_before_timelock`,
+  `test_execute_one_ledger_before_executable_at_fails`.
+  Review should confirm the boundary: execution is blocked at `executable_at - 1`
+  and permitted at `executable_at`.
+
+### Recommended verification sequence for security-critical claims
+
+1. `bash scripts/check_claims.sh` — confirms the audit names real test
+   functions (structural check only).
+2. `cargo test --workspace` — confirms those tests compile and pass.
+3. Manual review of each security-critical test body listed above — confirms
+   the assertions actually exercise the claimed behavior and cover the relevant
+   boundary conditions.
+
+Steps 1 and 2 together do not substitute for step 3 on security-relevant claims.

@@ -1,7 +1,8 @@
 use soroban_sdk::{symbol_short, vec, Address, BytesN, Env, String};
 
 use crate::types::{
-    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, PERSISTENT_TTL_BUMP,
+    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, MAX_DESCRIPTION_LEN,
+    MAX_THRESHOLD_PCT, MAX_TITLE_LEN, MIN_THRESHOLD_PCT, PERSISTENT_TTL_BUMP,
 };
 
 // ---------------------------------------------------------------------------
@@ -85,7 +86,9 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
     if config.quorum == 0 {
         return Err(Error::InvalidQuorum);
     }
-    if config.approval_threshold_pct == 0 || config.approval_threshold_pct > 100 {
+    if config.approval_threshold_pct < MIN_THRESHOLD_PCT
+        || config.approval_threshold_pct > MAX_THRESHOLD_PCT
+    {
         return Err(Error::InvalidThreshold);
     }
     Ok(())
@@ -297,11 +300,11 @@ pub fn create_proposal(
     description: String,
     metadata_hash: BytesN<32>,
 ) -> Result<u64, Error> {
-    // Validate title (1-128 bytes).
+    // Validate title (1–MAX_TITLE_LEN bytes).
     if title.is_empty() {
         return Err(Error::EmptyTitle);
     }
-    if title.len() > 128 {
+    if title.len() > MAX_TITLE_LEN {
         return Err(Error::TitleTooLong);
     }
 
@@ -309,12 +312,24 @@ pub fn create_proposal(
     if description.is_empty() {
         return Err(Error::EmptyDescription);
     }
-    if description.len() > 256 {
+    if description.len() > MAX_DESCRIPTION_LEN {
         return Err(Error::DescriptionTooLong);
     }
 
     let config = load_config(env)?;
     let current_ledger = env.ledger().sequence();
+
+    // Per-address rate limit: reject if the proposer submitted too recently.
+    // A proposal_min_interval of 0 disables the check entirely.
+    if config.proposal_min_interval > 0 {
+        let rate_key = DataKey::LastProposalLedger(proposer.clone());
+        if let Some(last) = env.storage().persistent().get::<DataKey, u32>(&rate_key) {
+            let gap = current_ledger.saturating_sub(last);
+            if gap < config.proposal_min_interval {
+                return Err(Error::ProposalRateLimitExceeded);
+            }
+        }
+    }
 
     // Snapshot the rules at creation time.
     let voting_ends_at = current_ledger
@@ -345,11 +360,18 @@ pub fn create_proposal(
 
     save_proposal(env, &proposal);
 
+    // Record this ledger as the proposer's most recent successful proposal.
+    // This write is intentionally placed AFTER save_proposal so that failed
+    // validations above (EmptyTitle, rate limit, etc.) do not consume the
+    // proposer's rate-limit window.
+    let rate_key = DataKey::LastProposalLedger(proposer.clone());
+    env.storage().persistent().set(&rate_key, &current_ledger);
+    env.storage()
+        .persistent()
+        .extend_ttl(&rate_key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
+
     // Emit "proposal_created" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("created")),
-        (id, proposer, target, new_wasm_hash),
-    );
+    emit_proposal_created(env, id, &proposer, &target, &new_wasm_hash);
 
     Ok(id)
 }
@@ -410,12 +432,22 @@ pub fn cast_vote(env: &Env, proposal_id: u64, voter: Address, approve: bool) -> 
     save_proposal(env, &proposal);
 
     // Emit "vote_cast" event.
-    env.events().publish(
-        (symbol_short!("vote"), symbol_short!("cast")),
-        (proposal_id, voter, approve, weight),
-    );
+    emit_vote_cast(env, proposal_id, &voter, approve, weight);
 
     Ok(())
+}
+
+/// Return `true` when a vote tally meets both the quorum and approval threshold.
+///
+/// Both conditions must hold:
+/// 1. `yes + no >= quorum` — enough total participation.
+/// 2. `yes * 100 >= (yes + no) * threshold_pct` — enough YES share.
+///
+/// The multiplication uses `u64` to prevent overflow: `u32::MAX * 100`
+/// fits comfortably in a `u64`.
+pub fn meets_quorum_and_threshold(yes: u32, no: u32, quorum: u32, threshold_pct: u32) -> bool {
+    let total = yes.saturating_add(no);
+    total >= quorum && (yes as u64 * 100) >= (total as u64 * threshold_pct as u64)
 }
 
 /// Close voting on a proposal and move it to Queued or Defeated.
@@ -444,14 +476,12 @@ pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Er
         return Err(Error::VotingStillActive);
     }
 
-    let total_votes = proposal
-        .yes_votes
-        .checked_add(proposal.no_votes)
-        .ok_or(Error::Overflow)?;
-
-    let passed = total_votes >= proposal.snap_quorum
-        && (proposal.yes_votes as u64 * 100)
-            >= (total_votes as u64 * proposal.snap_threshold_pct as u64);
+    let passed = meets_quorum_and_threshold(
+        proposal.yes_votes,
+        proposal.no_votes,
+        proposal.snap_quorum,
+        proposal.snap_threshold_pct,
+    );
 
     if passed {
         // Timelock starts NOW (at finalize time), not at creation.
@@ -467,10 +497,7 @@ pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Er
     save_proposal(env, &proposal);
 
     // Emit "finalized" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("finalized")),
-        (proposal_id, proposal.status.clone()),
-    );
+    emit_finalized(env, proposal_id, &proposal.status);
 
     Ok(proposal.status)
 }
@@ -498,10 +525,7 @@ pub fn cancel_proposal(env: &Env, caller: &Address, proposal_id: u64) -> Result<
     save_proposal(env, &proposal);
 
     // Emit "cancelled" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("cancelled")),
-        (proposal_id, caller.clone()),
-    );
+    emit_cancelled(env, proposal_id, caller);
 
     Ok(())
 }
@@ -538,8 +562,62 @@ pub fn emit_executed(env: &Env, proposal_id: u64) {
     );
 }
 
+/// Emit the "proposal_created" event.
+pub fn emit_proposal_created(
+    env: &Env,
+    proposal_id: u64,
+    proposer: &Address,
+    target: &Address,
+    new_wasm_hash: &BytesN<32>,
+) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("created")),
+        (
+            proposal_id,
+            proposer.clone(),
+            target.clone(),
+            new_wasm_hash.clone(),
+        ),
+    );
+}
+
+/// Emit the "vote_cast" event.
+pub fn emit_vote_cast(env: &Env, proposal_id: u64, voter: &Address, approve: bool, weight: u32) {
+    env.events().publish(
+        (symbol_short!("vote"), symbol_short!("cast")),
+        (proposal_id, voter.clone(), approve, weight),
+    );
+}
+
+/// Emit the "finalized" event.
+pub fn emit_finalized(env: &Env, proposal_id: u64, status: &ProposalStatus) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("finalized")),
+        (proposal_id, status.clone()),
+    );
+}
+
+/// Emit the "cancelled" event.
+pub fn emit_cancelled(env: &Env, proposal_id: u64, caller: &Address) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("cancelled")),
+        (proposal_id, caller.clone()),
+    );
+}
+
 /// Call target.upgrade(new_wasm_hash) via cross-contract invocation.
 /// Should be called by execute() after setting proposal status to Executed.
+///
+/// ## Failure behavior
+///
+/// If the target contract's `upgrade()` call fails for any reason (missing
+/// function, panic, auth rejection), the host raises a `HostError` that
+/// aborts the entire transaction. This contract has no way to catch or
+/// convert a `HostError` into a contract `Error` code — `invoke_contract`
+/// does not return a `Result`. The abort unwinds all state changes made in
+/// the same transaction, so the proposal reverts to `Queued` and can be
+/// retried. See `test_failed_upgrade_leaves_proposal_queued` for the
+/// verified behavior.
 pub fn invoke_upgrade(env: &Env, target: &Address, new_wasm_hash: &BytesN<32>) {
     env.invoke_contract::<()>(
         target,

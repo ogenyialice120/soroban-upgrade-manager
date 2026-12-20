@@ -9,25 +9,83 @@
 # 3. Every status is VERIFIED, REWORDED, or REMOVED.
 #
 # Usage:
-#   bash scripts/check_claims.sh
+#   bash scripts/check_claims.sh [--help]
+#
+# Arguments:
+#   --help    Show this help message and exit
 #
 # Exit codes:
 #   0 — all checks passed
 #   1 — one or more checks failed
+#
+# Example:
+#   bash scripts/check_claims.sh
 
 set -euo pipefail
+
+<<<<<<< HEAD
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+NC='\033[0m'
+if [[ ! -t 1 ]]; then RED=''; GREEN=''; NC=''; fi
+
+trap 'printf "%bError on line %s%b\n" "${RED}" "${LINENO}" "${NC}" >&2' ERR
+
+# ---------------------------------------------------------------------------
+# Prerequisite checks
+# ---------------------------------------------------------------------------
+
+if ! command -v grep &>/dev/null; then
+    printf '%bError: grep not found. Please install grep.%b\n' "${RED}" "${NC}" >&2
+    exit 1
+fi
+=======
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+show_help() {
+    cat <<EOF
+Usage: $(basename "$0") [--help]
+
+Validate docs/claims-audit.md against the test suite.
+
+Checks performed:
+  1. Every VERIFIED row has a test function name in backticks.
+  2. Every named test exists as "fn <name>" in test.rs (whole-word match).
+  3. Every status value is VERIFIED, REWORDED, or REMOVED.
+
+Arguments:
+  --help    Show this help message and exit
+
+Exit codes:
+  0    All checks passed
+  1    One or more checks failed
+
+Example:
+  bash scripts/check_claims.sh
+EOF
+}
+
+# Parse --help before anything else
+for arg in "$@"; do
+    if [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+        show_help
+        exit 0
+    fi
+done
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLAIMS_FILE="$REPO_ROOT/docs/claims-audit.md"
 TEST_FILE="$REPO_ROOT/contracts/upgrade-manager/src/test.rs"
 
 if [[ ! -f "$CLAIMS_FILE" ]]; then
-    echo "ERROR: claims audit file not found: $CLAIMS_FILE"
+    printf '%bERROR: claims audit file not found: %s%b\n' "${RED}" "$CLAIMS_FILE" "${NC}" >&2
     exit 1
 fi
 
 if [[ ! -f "$TEST_FILE" ]]; then
-    echo "ERROR: test file not found: $TEST_FILE"
+    printf '%bERROR: test file not found: %s%b\n' "${RED}" "$TEST_FILE" "${NC}" >&2
     exit 1
 fi
 
@@ -61,7 +119,12 @@ while IFS= read -r line; do
     IFS='|' read -ra FIELDS <<< "$trimmed"
     # Clean up whitespace from each field
     for i in "${!FIELDS[@]}"; do
+<<<<<<< HEAD
+        # shellcheck disable=SC2004
         FIELDS[$i]="$(echo "${FIELDS[$i]}" | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')"
+=======
+        FIELDS[i]="$(echo "${FIELDS[$i]}" | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')"
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
     done
 
     num_fields=${#FIELDS[@]}
@@ -83,7 +146,7 @@ while IFS= read -r line; do
             if [[ "$status" == *---* ]]; then
                 continue
             fi
-            echo "ERROR: Invalid status '$status' in row: $line"
+            printf '%bERROR: Invalid status '"'"'%s'"'"' in row: %s%b\n' "${RED}" "$status" "$line" "${NC}" >&2
             ERRORS=$((ERRORS + 1))
             continue
         fi
@@ -92,15 +155,22 @@ while IFS= read -r line; do
         # A VERIFIED row whose test column is N/A is not verifiable and must fail.
         if [[ "$status" == "VERIFIED" ]]; then
             if [[ "$test_name_raw" == "N/A"* ]]; then
-                echo "ERROR: VERIFIED row has N/A test column (not verifiable): $line"
+                printf '%bERROR: VERIFIED row has N/A test column (not verifiable): %s%b\n' "${RED}" "$line" "${NC}" >&2
                 ERRORS=$((ERRORS + 1))
                 continue
             fi
+<<<<<<< HEAD
             # Extract test names from backtick-quoted strings
+=======
+            # Extract test names from backtick-quoted strings.
+            # SC2016: single quotes are intentional — the pattern contains PCRE
+            # metacharacters (\K, \w) that must not be interpreted by the shell.
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
+            # shellcheck disable=SC2016
             test_names=$(echo "$test_name_raw" | grep -oP '`\Ktest_\w+(?=`)' || true)
 
             if [[ -z "$test_names" ]]; then
-                echo "ERROR: VERIFIED row has no test function name in backticks: $line"
+                printf '%bERROR: VERIFIED row has no test function name in backticks: %s%b\n' "${RED}" "$line" "${NC}" >&2
                 ERRORS=$((ERRORS + 1))
                 continue
             fi
@@ -112,7 +182,7 @@ while IFS= read -r line; do
                 fi
                 # Whole-word match: fn <name> in test.rs
                 if ! grep -qE "fn ${tname}\b" "$TEST_FILE"; then
-                    echo "ERROR: Test function '${tname}' not found in test.rs"
+                    printf '%bERROR: Test function '"'"'%s'"'"' not found in test.rs%b\n' "${RED}" "${tname}" "${NC}" >&2
                     ERRORS=$((ERRORS + 1))
                 fi
             done <<< "$test_names"
@@ -126,10 +196,14 @@ done < "$CLAIMS_FILE"
 # ---------------------------------------------------------------------------
 
 if [[ "$ERRORS" -gt 0 ]]; then
+<<<<<<< HEAD
+    printf '\n'
+=======
     echo ""
-    echo "FAILED: $ERRORS error(s) found in claims audit."
+>>>>>>> f3f5e9cc0974b4866040ec928874d080c464659e
+    printf '%bFAILED: %s error(s) found in claims audit.%b\n' "${RED}" "$ERRORS" "${NC}" >&2
     exit 1
 fi
 
-echo "OK: All claims audit checks passed."
+printf '%bOK: All claims audit checks passed.%b\n' "${GREEN}" "${NC}"
 exit 0

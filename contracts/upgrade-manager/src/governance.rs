@@ -1,7 +1,8 @@
 use soroban_sdk::{symbol_short, vec, Address, BytesN, Env, String};
 
 use crate::types::{
-    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, PERSISTENT_TTL_BUMP,
+    Config, DataKey, Error, Proposal, ProposalStatus, INSTANCE_TTL_BUMP, MAX_DESCRIPTION_LEN,
+    MAX_THRESHOLD_PCT, MAX_TITLE_LEN, MIN_THRESHOLD_PCT, PERSISTENT_TTL_BUMP,
 };
 
 // ---------------------------------------------------------------------------
@@ -85,7 +86,9 @@ pub fn validate_config(config: &Config) -> Result<(), Error> {
     if config.quorum == 0 {
         return Err(Error::InvalidQuorum);
     }
-    if config.approval_threshold_pct == 0 || config.approval_threshold_pct > 100 {
+    if config.approval_threshold_pct < MIN_THRESHOLD_PCT
+        || config.approval_threshold_pct > MAX_THRESHOLD_PCT
+    {
         return Err(Error::InvalidThreshold);
     }
     Ok(())
@@ -297,11 +300,11 @@ pub fn create_proposal(
     description: String,
     metadata_hash: BytesN<32>,
 ) -> Result<u64, Error> {
-    // Validate title (1-128 bytes).
+    // Validate title (1–MAX_TITLE_LEN bytes).
     if title.is_empty() {
         return Err(Error::EmptyTitle);
     }
-    if title.len() > 128 {
+    if title.len() > MAX_TITLE_LEN {
         return Err(Error::TitleTooLong);
     }
 
@@ -309,7 +312,7 @@ pub fn create_proposal(
     if description.is_empty() {
         return Err(Error::EmptyDescription);
     }
-    if description.len() > 256 {
+    if description.len() > MAX_DESCRIPTION_LEN {
         return Err(Error::DescriptionTooLong);
     }
 
@@ -368,10 +371,7 @@ pub fn create_proposal(
         .extend_ttl(&rate_key, PERSISTENT_TTL_BUMP, PERSISTENT_TTL_BUMP);
 
     // Emit "proposal_created" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("created")),
-        (id, proposer, target, new_wasm_hash),
-    );
+    emit_proposal_created(env, id, &proposer, &target, &new_wasm_hash);
 
     Ok(id)
 }
@@ -432,10 +432,7 @@ pub fn cast_vote(env: &Env, proposal_id: u64, voter: Address, approve: bool) -> 
     save_proposal(env, &proposal);
 
     // Emit "vote_cast" event.
-    env.events().publish(
-        (symbol_short!("vote"), symbol_short!("cast")),
-        (proposal_id, voter, approve, weight),
-    );
+    emit_vote_cast(env, proposal_id, &voter, approve, weight);
 
     Ok(())
 }
@@ -500,10 +497,7 @@ pub fn finalize_voting(env: &Env, proposal_id: u64) -> Result<ProposalStatus, Er
     save_proposal(env, &proposal);
 
     // Emit "finalized" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("finalized")),
-        (proposal_id, proposal.status.clone()),
-    );
+    emit_finalized(env, proposal_id, &proposal.status);
 
     Ok(proposal.status)
 }
@@ -531,10 +525,7 @@ pub fn cancel_proposal(env: &Env, caller: &Address, proposal_id: u64) -> Result<
     save_proposal(env, &proposal);
 
     // Emit "cancelled" event.
-    env.events().publish(
-        (symbol_short!("proposal"), symbol_short!("cancelled")),
-        (proposal_id, caller.clone()),
-    );
+    emit_cancelled(env, proposal_id, caller);
 
     Ok(())
 }
@@ -571,8 +562,62 @@ pub fn emit_executed(env: &Env, proposal_id: u64) {
     );
 }
 
+/// Emit the "proposal_created" event.
+pub fn emit_proposal_created(
+    env: &Env,
+    proposal_id: u64,
+    proposer: &Address,
+    target: &Address,
+    new_wasm_hash: &BytesN<32>,
+) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("created")),
+        (
+            proposal_id,
+            proposer.clone(),
+            target.clone(),
+            new_wasm_hash.clone(),
+        ),
+    );
+}
+
+/// Emit the "vote_cast" event.
+pub fn emit_vote_cast(env: &Env, proposal_id: u64, voter: &Address, approve: bool, weight: u32) {
+    env.events().publish(
+        (symbol_short!("vote"), symbol_short!("cast")),
+        (proposal_id, voter.clone(), approve, weight),
+    );
+}
+
+/// Emit the "finalized" event.
+pub fn emit_finalized(env: &Env, proposal_id: u64, status: &ProposalStatus) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("finalized")),
+        (proposal_id, status.clone()),
+    );
+}
+
+/// Emit the "cancelled" event.
+pub fn emit_cancelled(env: &Env, proposal_id: u64, caller: &Address) {
+    env.events().publish(
+        (symbol_short!("proposal"), symbol_short!("cancelled")),
+        (proposal_id, caller.clone()),
+    );
+}
+
 /// Call target.upgrade(new_wasm_hash) via cross-contract invocation.
 /// Should be called by execute() after setting proposal status to Executed.
+///
+/// ## Failure behavior
+///
+/// If the target contract's `upgrade()` call fails for any reason (missing
+/// function, panic, auth rejection), the host raises a `HostError` that
+/// aborts the entire transaction. This contract has no way to catch or
+/// convert a `HostError` into a contract `Error` code — `invoke_contract`
+/// does not return a `Result`. The abort unwinds all state changes made in
+/// the same transaction, so the proposal reverts to `Queued` and can be
+/// retried. See `test_failed_upgrade_leaves_proposal_queued` for the
+/// verified behavior.
 pub fn invoke_upgrade(env: &Env, target: &Address, new_wasm_hash: &BytesN<32>) {
     env.invoke_contract::<()>(
         target,

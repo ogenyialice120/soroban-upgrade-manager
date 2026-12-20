@@ -1122,3 +1122,40 @@ this invariant. The new test proves the host enforces it in the mock environment
 --all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
 
 Closes #71
+
+---
+
+## 2026-12-20 — docs/trust-assumptions-206 (Issue #206)
+
+### Changes
+
+**docs/trust-assumptions.md** — New file.
+
+Documents the trust assumptions of the one-address-one-vote voting model:
+- What "one-address-one-vote" means in practice, with references to the
+  implementing functions (`cast_vote`, `has_voted`, `record_vote`).
+- Three attack scenarios: vote manipulation (attacker creates N addresses),
+  proposal flooding (rate-limit bypass via multiple addresses), and quorum
+  griefing (NO-vote spam).
+- Four mitigations deployers can apply: restrict who can propose, use an
+  external identity system, hold the admin role in a multisig or DAO, and
+  set quorum conservatively.
+- A table marking when the model is appropriate (small trusted group, testing,
+  demo) and when it is not (public DAO, high-value contract, any context
+  requiring a meaningful sybil-resistance guarantee).
+- Cross-references to `threat-model.md` (Adversary 2), `limitations.md`,
+  `README.md`, and the relevant source files.
+
+**Why:** The README's "Security Model & Limitations" section states the
+contract is not sybil-resistant and that one-address-one-vote has no identity
+requirement, but it does not explain the concrete attack cost, the scenarios
+an attacker can execute, or the conditions under which the model is safe to
+use. Deployers need this information to decide whether to use the contract and
+how to configure it safely.
+
+**BREAKING:** None — documentation only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. No Rust source files
+changed.
+
+Closes #206

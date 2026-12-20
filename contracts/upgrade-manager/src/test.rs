@@ -4814,3 +4814,1059 @@ mod meets_quorum_and_threshold_tests {
         );
     }
 }
+
+// -----------------------------------------------------------------------
+// Integration tests for new example target contracts (issue #138)
+//
+// Each target gets its own sub-module to prevent #[contractimpl] symbol
+// collisions (the macro emits module-level symbols such as __upgrade,
+// __version, etc.). Each test follows the full governance flow:
+//
+//   deploy target → propose → vote → advance past voting → finalize →
+//   advance past timelock → execute → verify upgrade took effect
+//
+// Targets whose v2 build requires `--features v2` use an on-the-fly
+// `cargo build --target wasm32v1-none --release --features v2` call,
+// following the same pattern as `upload_triple_target_wasm`.
+// -----------------------------------------------------------------------
+
+// -----------------------------------------------------------------------
+// counter-target integration test
+// -----------------------------------------------------------------------
+#[cfg(test)]
+mod counter_upgrade_integration {
+    use crate::types::{DataKey, ProposalStatus};
+    use crate::{UpgradeManager, UpgradeManagerClient};
+    use counter_target::{CounterTarget, CounterTargetClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, BytesN, Env, Symbol,
+    };
+
+    fn zero_hash(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[0u8; 32])
+    }
+
+    fn title(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    fn desc(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    /// Build counter-target with `--features v2` and return the uploaded WASM
+    /// hash. The build artefact lands in the workspace `target/` directory.
+    fn upload_counter_v2_wasm(env: &Env) -> BytesN<32> {
+        use std::path::PathBuf;
+
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
+        let counter_dir = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("counter-target");
+        let manifest_path = counter_dir.join("Cargo.toml");
+
+        let status = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path
+                    .to_str()
+                    .expect("manifest path is valid unicode"),
+                "--features",
+                "v2",
+                "--target",
+                "wasm32v1-none",
+                "--release",
+            ])
+            .status()
+            .expect("failed to execute cargo to build counter-target v2 wasm");
+        assert!(
+            status.success(),
+            "`cargo build --features v2 --target wasm32v1-none --release` failed for counter-target"
+        );
+
+        let wasm_path = counter_dir
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("wasm32v1-none")
+            .join("release")
+            .join("counter_target.wasm");
+        let bytes = std::fs::read(&wasm_path).expect("failed to read counter_target.wasm");
+        env.deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(env, &bytes))
+    }
+
+    /// Full governance flow for counter-target: v1 → v2 through the manager.
+    ///
+    /// Deploys counter-target v1 (native Rust registration), runs the full
+    /// governance flow (propose → vote → finalize → execute), then verifies
+    /// that `increment()` now adds 2 (v2 behaviour) instead of 1 (v1
+    /// behaviour), and that the existing count value persisted across the
+    /// upgrade.
+    #[test]
+    fn test_counter_target_upgrade_through_manager() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        manager.initialize(&admin, &20u32, &20u32, &1u32, &51u32, &0u32);
+
+        // Deploy counter-target v1 with the manager as the upgrade authority.
+        let target_id = env.register(CounterTarget, (manager_id.clone(),));
+        let client = CounterTargetClient::new(&env, &target_id);
+
+        // v1: increment adds 1.
+        client.increment();
+        assert_eq!(client.get_count(), 1u32, "v1 increment must add 1");
+
+        // Upload the v2 WASM (increment adds 2).
+        let v2_hash = upload_counter_v2_wasm(&env);
+
+        // Run the full governance flow.
+        let id = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &v2_hash,
+            &title(&env, "upgrade counter-target to v2"),
+            &desc(&env, "upgrade counter-target to v2"),
+            &zero_hash(&env),
+        );
+        manager.vote(&admin, &id, &true);
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        manager.execute(&id);
+
+        // Proposal must be Executed.
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed"
+        );
+
+        // v2: increment now adds 2; existing count (1) must have survived.
+        let version_sym = Symbol::new(&env, "increment");
+        let new_count: u32 = env.invoke_contract(&target_id, &version_sym, soroban_sdk::vec![&env]);
+        assert_eq!(
+            new_count, 3u32,
+            "v2 increment must add 2 to the surviving count (1 + 2 = 3)"
+        );
+        assert_eq!(
+            client.get_count(),
+            3u32,
+            "count must be 3 after v2 increment"
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
+// admin-target integration test
+// -----------------------------------------------------------------------
+#[cfg(test)]
+mod admin_upgrade_integration {
+    use crate::types::{DataKey, ProposalStatus};
+    use crate::{UpgradeManager, UpgradeManagerClient};
+    use admin_target::{AdminTarget, AdminTargetClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, BytesN, Env, Symbol,
+    };
+
+    fn zero_hash(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[0u8; 32])
+    }
+
+    fn title(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    fn desc(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    /// Build admin-target with `--features v2` and return the uploaded WASM hash.
+    fn upload_admin_v2_wasm(env: &Env) -> BytesN<32> {
+        use std::path::PathBuf;
+
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
+        let target_dir = PathBuf::from(&manifest_dir).join("..").join("admin-target");
+        let manifest_path = target_dir.join("Cargo.toml");
+
+        let status = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path
+                    .to_str()
+                    .expect("manifest path is valid unicode"),
+                "--features",
+                "v2",
+                "--target",
+                "wasm32v1-none",
+                "--release",
+            ])
+            .status()
+            .expect("failed to execute cargo to build admin-target v2 wasm");
+        assert!(
+            status.success(),
+            "`cargo build --features v2 --target wasm32v1-none --release` failed for admin-target"
+        );
+
+        let wasm_path = target_dir
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("wasm32v1-none")
+            .join("release")
+            .join("admin_target.wasm");
+        let bytes = std::fs::read(&wasm_path).expect("failed to read admin_target.wasm");
+        env.deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(env, &bytes))
+    }
+
+    /// Full governance flow for admin-target: v1 → v2 through the manager.
+    ///
+    /// Deploys admin-target v1 with separate manager and admin roles, proves
+    /// admin_action() works before the upgrade, then runs the full governance
+    /// flow. After execute(), version() must return 2. The admin role is
+    /// unaffected by the upgrade (admin_calls count persists).
+    #[test]
+    fn test_admin_target_upgrade_through_manager() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let governance_admin = Address::generate(&env);
+        manager.initialize(&governance_admin, &20u32, &20u32, &1u32, &51u32, &0u32);
+
+        // Deploy admin-target v1 with separate manager and target admin roles.
+        let target_admin = Address::generate(&env);
+        let target_id = env.register(AdminTarget, (manager_id.clone(), target_admin.clone()));
+        let client = AdminTargetClient::new(&env, &target_id);
+
+        assert_eq!(client.version(), 1u32, "v1 must report version 1");
+        assert_eq!(client.get_manager(), manager_id);
+        assert_eq!(client.get_admin(), target_admin);
+
+        // admin_action works before the upgrade.
+        client.admin_action();
+        assert_eq!(client.get_admin_calls(), 1u32);
+
+        let v2_hash = upload_admin_v2_wasm(&env);
+
+        let id = manager.propose_upgrade(
+            &governance_admin,
+            &target_id,
+            &v2_hash,
+            &title(&env, "upgrade admin-target to v2"),
+            &desc(&env, "upgrade admin-target to v2"),
+            &zero_hash(&env),
+        );
+        manager.vote(&governance_admin, &id, &true);
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        manager.execute(&id);
+
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed"
+        );
+
+        // v2: version() must return 2 after the upgrade.
+        let version_sym = Symbol::new(&env, "version");
+        let v2: u32 = env.invoke_contract(&target_id, &version_sym, soroban_sdk::vec![&env]);
+        assert_eq!(v2, 2u32, "admin-target must report version 2 after upgrade");
+
+        // admin_calls counter persisted across the upgrade.
+        assert_eq!(
+            client.get_admin_calls(),
+            1u32,
+            "admin_calls counter must persist across the upgrade"
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
+// migration-target integration test
+// -----------------------------------------------------------------------
+#[cfg(test)]
+mod migration_upgrade_integration {
+    use crate::types::{DataKey, ProposalStatus};
+    use crate::{UpgradeManager, UpgradeManagerClient};
+    use migration_target::{MigrationTarget, MigrationTargetClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, BytesN, Env, Symbol,
+    };
+
+    fn zero_hash(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[0u8; 32])
+    }
+
+    fn title(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    fn desc(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    /// Build migration-target with `--features v2` and return the uploaded WASM hash.
+    fn upload_migration_v2_wasm(env: &Env) -> BytesN<32> {
+        use std::path::PathBuf;
+
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
+        let target_dir = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("migration-target");
+        let manifest_path = target_dir.join("Cargo.toml");
+
+        let status = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path
+                    .to_str()
+                    .expect("manifest path is valid unicode"),
+                "--features",
+                "v2",
+                "--target",
+                "wasm32v1-none",
+                "--release",
+            ])
+            .status()
+            .expect("failed to execute cargo to build migration-target v2 wasm");
+        assert!(
+            status.success(),
+            "`cargo build --features v2 --target wasm32v1-none --release` failed for migration-target"
+        );
+
+        let wasm_path = target_dir
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("wasm32v1-none")
+            .join("release")
+            .join("migration_target.wasm");
+        let bytes = std::fs::read(&wasm_path).expect("failed to read migration_target.wasm");
+        env.deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(env, &bytes))
+    }
+
+    /// Full governance flow for migration-target: v1 → v2 through the manager.
+    ///
+    /// Stores a value under `old_key` in v1, then runs the full governance
+    /// flow. The old contract's upgrade() migrates old_key → new_key before
+    /// swapping the WASM. After execute(), version() must return 2 and
+    /// get_value() must return the original value (now under new_key).
+    #[test]
+    fn test_migration_target_upgrade_through_manager() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        manager.initialize(&admin, &20u32, &20u32, &1u32, &51u32, &0u32);
+
+        let target_id = env.register(MigrationTarget, (manager_id.clone(),));
+        let client = MigrationTargetClient::new(&env, &target_id);
+
+        // Store a value under old_key before the upgrade.
+        assert_eq!(client.version(), 1u32, "v1 must report version 1");
+        client.set_value(&99u32);
+        assert_eq!(
+            client.get_value(),
+            99u32,
+            "v1 must read the value from old_key"
+        );
+
+        let v2_hash = upload_migration_v2_wasm(&env);
+
+        let id = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &v2_hash,
+            &title(&env, "upgrade migration-target to v2"),
+            &desc(&env, "upgrade migration-target to v2"),
+            &zero_hash(&env),
+        );
+        manager.vote(&admin, &id, &true);
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        manager.execute(&id);
+
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed"
+        );
+
+        // v2: version() must return 2 and get_value() must return the
+        // migrated value (now under new_key).
+        let version_sym = Symbol::new(&env, "version");
+        let v2: u32 = env.invoke_contract(&target_id, &version_sym, soroban_sdk::vec![&env]);
+        assert_eq!(
+            v2, 2u32,
+            "migration-target must report version 2 after upgrade"
+        );
+
+        let get_value_sym = Symbol::new(&env, "get_value");
+        let value: u32 = env.invoke_contract(&target_id, &get_value_sym, soroban_sdk::vec![&env]);
+        assert_eq!(
+            value, 99u32,
+            "migrated value must be readable under new_key after upgrade"
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
+// token-target integration test
+// -----------------------------------------------------------------------
+#[cfg(test)]
+mod token_upgrade_integration {
+    use crate::types::{DataKey, ProposalStatus};
+    use crate::{UpgradeManager, UpgradeManagerClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, BytesN, Env, Symbol,
+    };
+    use token_target::{TokenTarget, TokenTargetClient};
+
+    fn zero_hash(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[0u8; 32])
+    }
+
+    fn title(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    fn desc(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    /// Build token-target with `--features v2` and return the uploaded WASM hash.
+    fn upload_token_v2_wasm(env: &Env) -> BytesN<32> {
+        use std::path::PathBuf;
+
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
+        let target_dir = PathBuf::from(&manifest_dir).join("..").join("token-target");
+        let manifest_path = target_dir.join("Cargo.toml");
+
+        let status = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path
+                    .to_str()
+                    .expect("manifest path is valid unicode"),
+                "--features",
+                "v2",
+                "--target",
+                "wasm32v1-none",
+                "--release",
+            ])
+            .status()
+            .expect("failed to execute cargo to build token-target v2 wasm");
+        assert!(
+            status.success(),
+            "`cargo build --features v2 --target wasm32v1-none --release` failed for token-target"
+        );
+
+        let wasm_path = target_dir
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("wasm32v1-none")
+            .join("release")
+            .join("token_target.wasm");
+        let bytes = std::fs::read(&wasm_path).expect("failed to read token_target.wasm");
+        env.deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(env, &bytes))
+    }
+
+    /// Full governance flow for token-target: v1 → v2 through the manager.
+    ///
+    /// Credits a balance in v1, runs the full governance flow, then verifies
+    /// the tracked balance survived the WASM upgrade (persistent storage
+    /// preservation). Also verifies the proposal status is Executed.
+    #[test]
+    fn test_token_target_upgrade_through_manager() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        manager.initialize(&admin, &20u32, &20u32, &1u32, &51u32, &0u32);
+
+        let target_id = env.register(TokenTarget, (manager_id.clone(),));
+        let client = TokenTargetClient::new(&env, &target_id);
+
+        // Credit a balance in v1 before the upgrade.
+        let depositor = Address::generate(&env);
+        client.receive(&depositor, &500i128);
+        assert_eq!(client.get_balance(), 500i128, "v1 balance must be 500");
+
+        let v2_hash = upload_token_v2_wasm(&env);
+
+        let id = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &v2_hash,
+            &title(&env, "upgrade token-target to v2"),
+            &desc(&env, "upgrade token-target to v2"),
+            &zero_hash(&env),
+        );
+        manager.vote(&admin, &id, &true);
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            // Extend balance persistent key TTL.
+            env.storage().persistent().extend_ttl(
+                &soroban_sdk::symbol_short!("balance"),
+                BUMP,
+                BUMP,
+            );
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage().persistent().extend_ttl(
+                &soroban_sdk::symbol_short!("balance"),
+                BUMP,
+                BUMP,
+            );
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        manager.execute(&id);
+
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed"
+        );
+
+        // The balance stored in persistent storage must survive the upgrade.
+        assert_eq!(
+            client.get_balance(),
+            500i128,
+            "token balance must persist across the upgrade"
+        );
+
+        // v2 adds `transfer(to, amount)`. Invoke it generically to verify the
+        // new function is available after the upgrade.
+        let transfer_sym = Symbol::new(&env, "transfer");
+        let recipient = Address::generate(&env);
+        let transfer_args = soroban_sdk::vec![
+            &env,
+            soroban_sdk::IntoVal::into_val(&recipient, &env),
+            soroban_sdk::IntoVal::into_val(&100i128, &env),
+        ];
+        let _: () = env.invoke_contract(&target_id, &transfer_sym, transfer_args);
+        assert_eq!(
+            client.get_balance(),
+            400i128,
+            "balance must decrease by 100 after v2 transfer"
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
+// feature-add-target integration test
+// -----------------------------------------------------------------------
+#[cfg(test)]
+mod feature_add_upgrade_integration {
+    use crate::types::{DataKey, ProposalStatus};
+    use crate::{UpgradeManager, UpgradeManagerClient};
+    use feature_add_target::{FeatureAddTarget, FeatureAddTargetClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, BytesN, Env, Symbol,
+    };
+
+    fn zero_hash(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[0u8; 32])
+    }
+
+    fn title(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    fn desc(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    /// Build feature-add-target with `--features v2` and return the uploaded WASM hash.
+    fn upload_feature_add_v2_wasm(env: &Env) -> BytesN<32> {
+        use std::path::PathBuf;
+
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
+        let target_dir = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("feature-add-target");
+        let manifest_path = target_dir.join("Cargo.toml");
+
+        let status = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path
+                    .to_str()
+                    .expect("manifest path is valid unicode"),
+                "--features",
+                "v2",
+                "--target",
+                "wasm32v1-none",
+                "--release",
+            ])
+            .status()
+            .expect("failed to execute cargo to build feature-add-target v2 wasm");
+        assert!(
+            status.success(),
+            "`cargo build --features v2 --target wasm32v1-none --release` failed for feature-add-target"
+        );
+
+        let wasm_path = target_dir
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("wasm32v1-none")
+            .join("release")
+            .join("feature_add_target.wasm");
+        let bytes = std::fs::read(&wasm_path).expect("failed to read feature_add_target.wasm");
+        env.deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(env, &bytes))
+    }
+
+    /// Full governance flow for feature-add-target: v1 → v2 through the manager.
+    ///
+    /// Deploys feature-add-target v1, runs the full governance flow, then
+    /// verifies that version() returns 2 and that the new function
+    /// get_description() (absent in v1) is callable after the upgrade.
+    #[test]
+    fn test_feature_add_target_upgrade_through_manager() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        manager.initialize(&admin, &20u32, &20u32, &1u32, &51u32, &0u32);
+
+        let target_id = env.register(FeatureAddTarget, (manager_id.clone(),));
+        let client = FeatureAddTargetClient::new(&env, &target_id);
+
+        assert_eq!(client.version(), 1u32, "v1 must report version 1");
+        assert_eq!(client.get_manager(), manager_id);
+
+        let v2_hash = upload_feature_add_v2_wasm(&env);
+
+        let id = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &v2_hash,
+            &title(&env, "upgrade feature-add-target to v2"),
+            &desc(&env, "upgrade feature-add-target to v2"),
+            &zero_hash(&env),
+        );
+        manager.vote(&admin, &id, &true);
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        manager.execute(&id);
+
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed"
+        );
+
+        // v2: version() must return 2.
+        let version_sym = Symbol::new(&env, "version");
+        let v2: u32 = env.invoke_contract(&target_id, &version_sym, soroban_sdk::vec![&env]);
+        assert_eq!(
+            v2, 2u32,
+            "feature-add-target must report version 2 after upgrade"
+        );
+
+        // v2 adds get_description(). Calling it must succeed and return the
+        // expected string.
+        let desc_sym = Symbol::new(&env, "get_description");
+        let description: soroban_sdk::String =
+            env.invoke_contract(&target_id, &desc_sym, soroban_sdk::vec![&env]);
+        assert_eq!(
+            description,
+            soroban_sdk::String::from_str(&env, "feature-add-target v2: adds get_description()"),
+            "get_description must return the expected v2 description"
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
+// storage-preserve-target integration test
+// -----------------------------------------------------------------------
+#[cfg(test)]
+mod storage_preserve_upgrade_integration {
+    use crate::types::{DataKey, ProposalStatus};
+    use crate::{UpgradeManager, UpgradeManagerClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, BytesN, Env, Symbol,
+    };
+    use storage_preserve_target::{StoragePreserveTarget, StoragePreserveTargetClient};
+
+    fn zero_hash(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[0u8; 32])
+    }
+
+    fn title(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    fn desc(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    /// Build storage-preserve-target with `--features v2` and return the uploaded WASM hash.
+    fn upload_storage_preserve_v2_wasm(env: &Env) -> BytesN<32> {
+        use std::path::PathBuf;
+
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
+        let target_dir = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("storage-preserve-target");
+        let manifest_path = target_dir.join("Cargo.toml");
+
+        let status = std::process::Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path
+                    .to_str()
+                    .expect("manifest path is valid unicode"),
+                "--features",
+                "v2",
+                "--target",
+                "wasm32v1-none",
+                "--release",
+            ])
+            .status()
+            .expect("failed to execute cargo to build storage-preserve-target v2 wasm");
+        assert!(
+            status.success(),
+            "`cargo build --features v2 --target wasm32v1-none --release` failed for storage-preserve-target"
+        );
+
+        let wasm_path = target_dir
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("wasm32v1-none")
+            .join("release")
+            .join("storage_preserve_target.wasm");
+        let bytes = std::fs::read(&wasm_path).expect("failed to read storage_preserve_target.wasm");
+        env.deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(env, &bytes))
+    }
+
+    /// Full governance flow for storage-preserve-target: v1 → v2 through the manager.
+    ///
+    /// Stores a count in v1, runs the full governance flow, then verifies that
+    /// the count survived the WASM upgrade and that the new v2 `increment()`
+    /// function reads the same storage key.
+    #[test]
+    fn test_storage_preserve_target_upgrade_through_manager() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        manager.initialize(&admin, &20u32, &20u32, &1u32, &51u32, &0u32);
+
+        let target_id = env.register(StoragePreserveTarget, (manager_id.clone(),));
+        let client = StoragePreserveTargetClient::new(&env, &target_id);
+
+        // Set a count in v1 before the upgrade.
+        client.set_count(&77u32);
+        assert_eq!(client.get_count(), 77u32, "v1 count must be 77");
+
+        let v2_hash = upload_storage_preserve_v2_wasm(&env);
+
+        let id = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &v2_hash,
+            &title(&env, "upgrade storage-preserve-target to v2"),
+            &desc(&env, "upgrade storage-preserve-target to v2"),
+            &zero_hash(&env),
+        );
+        manager.vote(&admin, &id, &true);
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        manager.execute(&id);
+
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed"
+        );
+
+        // The count must survive the upgrade.
+        assert_eq!(
+            client.get_count(),
+            77u32,
+            "count must persist across the upgrade"
+        );
+
+        // v2 adds increment(). It must read the same storage key (77 + 1 = 78).
+        let increment_sym = Symbol::new(&env, "increment");
+        let new_count: u32 =
+            env.invoke_contract(&target_id, &increment_sym, soroban_sdk::vec![&env]);
+        assert_eq!(
+            new_count, 78u32,
+            "v2 increment must add 1 to the surviving count (77 + 1 = 78)"
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
+// bad-target integration test (anti-example)
+// -----------------------------------------------------------------------
+/// Integration test for bad-target through the manager.
+///
+/// bad-target is an anti-example: its `upgrade()` has no `manager.require_auth()`
+/// call, so anyone can invoke it directly. When run through the manager's
+/// governance flow the upgrade still succeeds (the manager happens to be the
+/// caller, so the absence of an auth check is irrelevant from the manager's
+/// perspective). The test verifies the full governance flow (propose → vote →
+/// finalize → execute) completes and the proposal transitions to Executed.
+#[cfg(test)]
+mod bad_target_upgrade_integration {
+    use crate::types::{DataKey, ProposalStatus};
+    use crate::{UpgradeManager, UpgradeManagerClient};
+    use bad_target::{BadTarget, BadTargetClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, BytesN, Env,
+    };
+
+    fn zero_hash(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[0u8; 32])
+    }
+
+    fn title(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    fn desc(env: &Env, s: &str) -> soroban_sdk::String {
+        soroban_sdk::String::from_str(env, s)
+    }
+
+    /// Full governance flow for bad-target: v1 → upgrade through the manager.
+    ///
+    /// bad-target has no v2 feature; the "upgrade" replaces the WASM with
+    /// empty bytes (the mock host accepts any registered hash). This test
+    /// confirms that the governance flow itself works end-to-end even when
+    /// the target has no auth check on `upgrade()`.
+    #[test]
+    fn test_bad_target_upgrade_through_manager() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let manager_id = env.register(UpgradeManager, ());
+        let manager = UpgradeManagerClient::new(&env, &manager_id);
+        let admin = Address::generate(&env);
+        manager.initialize(&admin, &20u32, &20u32, &1u32, &51u32, &0u32);
+
+        // Deploy bad-target. It stores a manager but never enforces it in upgrade().
+        let target_id = env.register(BadTarget, (manager_id.clone(),));
+        let client = BadTargetClient::new(&env, &target_id);
+
+        assert_eq!(client.version(), 1u32, "bad-target reports version 1");
+        assert_eq!(client.get_manager(), manager_id);
+
+        // Use empty bytes as the new WASM hash — the mock host accepts it and
+        // bad-target's upgrade() does not validate it beyond the platform check.
+        let new_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::new(&env));
+
+        let id = manager.propose_upgrade(
+            &admin,
+            &target_id,
+            &new_hash,
+            &title(&env, "upgrade bad-target"),
+            &desc(&env, "upgrade bad-target through the manager"),
+            &zero_hash(&env),
+        );
+        manager.vote(&admin, &id, &true);
+
+        const BUMP: u32 = 50_000;
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        assert_eq!(manager.finalize(&id), ProposalStatus::Queued);
+
+        env.as_contract(&manager_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::Proposal(id), BUMP, BUMP);
+        });
+        env.as_contract(&target_id, || {
+            env.storage().instance().extend_ttl(BUMP, BUMP);
+        });
+        env.ledger().with_mut(|l| l.sequence_number += 21);
+        manager.execute(&id);
+
+        assert_eq!(
+            manager.get_proposal(&id).status,
+            ProposalStatus::Executed,
+            "proposal must be Executed"
+        );
+    }
+}

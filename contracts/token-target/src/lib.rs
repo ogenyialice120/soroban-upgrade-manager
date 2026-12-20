@@ -20,6 +20,11 @@
 
 #![no_std]
 
+// Tests run as a native binary and need std, even though the library
+// crate is #![no_std] for the WASM target.
+#[cfg(test)]
+extern crate std;
+
 use soroban_sdk::{contract, contractimpl, Address, BytesN, Env};
 
 #[contract]
@@ -54,10 +59,8 @@ impl TokenTarget {
     /// via `env.invoke_contract` so that real tokens move with the booking.
     pub fn receive(env: Env, from: Address, amount: i128) {
         from.require_auth();
-        let balance = Self::get_balance(env);
-        let new_balance = balance
-            .checked_add(amount)
-            .expect("balance overflow");
+        let balance = Self::get_balance(env.clone());
+        let new_balance = balance.checked_add(amount).expect("balance overflow");
         env.storage()
             .persistent()
             .set(&soroban_sdk::symbol_short!("balance"), &new_balance);
@@ -95,10 +98,8 @@ impl TokenTarget {
     pub fn transfer(env: Env, to: Address, amount: i128) {
         let contract = env.current_contract_address();
         contract.require_auth();
-        let balance = Self::get_balance(env);
-        let new_balance = balance
-            .checked_sub(amount)
-            .expect("insufficient balance");
+        let balance = Self::get_balance(env.clone());
+        let new_balance = balance.checked_sub(amount).expect("insufficient balance");
         env.storage()
             .persistent()
             .set(&soroban_sdk::symbol_short!("balance"), &new_balance);
@@ -115,7 +116,7 @@ impl TokenTarget {
 #[cfg(test)]
 mod test {
     use crate::{TokenTarget, TokenTargetClient};
-    use soroban_sdk::{testutils::Address as _, Address, BytesN, Env};
+    use soroban_sdk::{testutils::Address as _, Address, Env};
 
     /// Builds (or reuses) this crate's `v2` feature WASM and returns its
     /// bytes. See the same helper in `counter-target` for the rationale.
@@ -124,8 +125,11 @@ mod test {
 
         let manifest_dir =
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set for host tests");
-        let artifact = format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));
+        let artifact = std::format!("{}.wasm", env!("CARGO_PKG_NAME").replace('-', "_"));
+        // Workspace target is two levels up from the crate manifest dir.
         let wasm_path = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("..")
             .join("target")
             .join("wasm32v1-none")
             .join("release")

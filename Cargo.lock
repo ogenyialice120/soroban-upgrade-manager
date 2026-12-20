@@ -1742,9 +1742,16 @@ dependencies = [
 name = "soroban-upgrade-manager"
 version = "0.1.0"
 dependencies = [
+ "admin-target",
+ "bad-target",
+ "counter-target",
  "example-target",
+ "feature-add-target",
+ "migration-target",
  "sha2",
  "soroban-sdk",
+ "storage-preserve-target",
+ "token-target",
  "triple-target",
 ]
 
@@ -1808,6 +1815,13 @@ dependencies = [
  "serde",
  "serde_with",
  "stellar-strkey",
+]
+
+[[package]]
+name = "storage-preserve-target"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
 ]
 
 [[package]]

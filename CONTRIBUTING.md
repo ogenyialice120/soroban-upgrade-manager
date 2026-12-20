@@ -44,6 +44,28 @@ To contribute code to this repository, you will need to set up your local develo
 
 ---
 
+## 🪝 Pre-commit hooks
+
+The repository includes a `.pre-commit-config.yaml` that runs formatting and
+lint checks before each `git commit`. Install [pre-commit](https://pre-commit.com)
+and register the hooks once:
+
+```bash
+pip install pre-commit
+pre-commit install
+```
+
+To run all hooks against every file manually:
+
+```bash
+pre-commit run --all-files
+```
+
+See [`docs/pre-commit.md`](docs/pre-commit.md) for a full description of every
+configured hook.
+
+---
+
 ## 💡 How Can I Contribute?
 
 ### 1. Reporting Bugs
@@ -83,6 +105,7 @@ Before pushing the "Create Pull Request" button, double-check that your branch f
 * [ ] Your commit messages are clear, concise, and explain the *why* behind the change.
 * [ ] The PR description references any related active issues (e.g., `Closes #12`).
 * [ ] A new dated entry has been appended to `_CHANGELOG.md`.
+* [ ] If your PR changes contract source files (`governance.rs`, `timelock.rs`, `lib.rs`, `types.rs`), you have worked through the [Security Review Checklist](docs/security-review-checklist.md) and all applicable items are satisfied.
 
 ---
 

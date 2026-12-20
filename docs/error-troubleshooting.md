@@ -302,6 +302,21 @@ Check whether a delegation exists before revoking.
 
 ---
 
+### Code 25 — `ProposalRateLimitExceeded`
+
+**Cause:** `propose_upgrade` was called by an address that submitted a proposal
+too recently. The governance config's `proposal_min_interval` field sets the
+minimum number of ledgers that must elapse between successive proposals from the
+same address.
+
+**Fix:** Wait until `proposal_min_interval` ledgers have passed since your last
+successful proposal, then try again. Setting `proposal_min_interval` to `0`
+at initialization or via `update_config` disables the rate limit entirely.
+
+**Triggering test:** `test_rate_limit_blocks_immediate_second_proposal`
+
+---
+
 ## Quick reference table
 
 | Code | Name | Trigger | Fix |
@@ -330,3 +345,4 @@ Check whether a delegation exists before revoking.
 | 22 | `HasDelegated` | Delegated voter tries to vote directly | Revoke delegation first, or have delegate vote |
 | 23 | `CannotDelegateToSelf` | `delegate` called with self as delegate | Delegate to a different address |
 | 24 | `NotDelegating` | `revoke_delegation` with no active delegation | Only revoke if you have delegated |
+| 25 | `ProposalRateLimitExceeded` | `propose_upgrade` too soon after the last proposal | Wait `proposal_min_interval` ledgers; set to 0 to disable |

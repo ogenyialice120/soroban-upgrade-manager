@@ -836,3 +836,70 @@ every term back to the code where it is enforced.
 demonstrates cross-language support using the Stellar Python SDK.
 
 Closes #181
+---
+
+## 2025-07-14 — feat/list-proposals-182
+
+### Changes
+
+**client/node-scripts/list_proposals.js** (new file)
+- Read-only Node.js script using `@stellar/stellar-sdk`.
+- Iterates proposal IDs from 0, calls `get_proposal` via simulation.
+- Stops on `ProposalNotFound` (error code 3).
+- Prints a table: ID, status, yes_votes, no_votes, target, description.
+- Reads `CONTRACT_ID`, `RPC_URL`, `NETWORK_PASSPHRASE` from env vars.
+
+**client/node-scripts/package.json** (new file)
+- Pins `@stellar/stellar-sdk@12.3.0`.
+
+**client/node-scripts/README.md** (new file)
+- Documents env vars, installation, and usage.
+
+**Why:** No read-only monitoring script existed. This lets operators inspect
+all proposals without submitting transactions.
+
+Closes #182
+
+---
+
+## 2025-07-14 — feat/typescript-bindings-179
+
+### Changes
+
+**client/typescript-bindings/src/index.ts** (new file)
+- Typed `UpgradeManagerClient` class covering all 12 contract functions.
+- Read methods use simulation only (no transaction submission).
+- Write methods build, simulate, sign, and submit transactions.
+
+**client/typescript-bindings/package.json** (new file)
+- Pins `@stellar/stellar-sdk@12.3.0` and `typescript@5.4.5`.
+
+**client/typescript-bindings/tsconfig.json** (new file)
+- Strict TypeScript config targeting ES2020 CommonJS.
+
+**client/typescript-bindings/README.md** (new file)
+- Documents generation process (`stellar contract bindings typescript` command),
+  installation, build, and usage example.
+
+**Why:** No TypeScript bindings existed for the upgrade manager. This lets
+JavaScript/TypeScript developers interact with the contract type-safely and
+documents how to regenerate bindings after contract changes.
+
+Closes #179
+---
+
+## 2025-07-14 — feat/cleanup-testnet-176
+
+### Changes
+
+**scripts/cleanup_testnet.sh** (new file)
+- Removes testnet keys `admin`, `voter1`, `voter2`, `voter3` created by docs/walkthrough.md.
+- Prompts for confirmation before deleting ("This will remove testnet keys... Continue? [y/N]").
+- `--yes` flag skips the prompt for automated use.
+- `--help` prints usage and exits.
+- Each `stellar keys remove` failure (key not found) is handled gracefully.
+
+**Why:** No cleanup script existed. After running walkthrough tests, generated keys
+accumulate. This script removes them safely with a confirmation gate.
+
+Closes #176

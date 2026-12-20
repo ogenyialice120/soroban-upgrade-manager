@@ -1099,3 +1099,25 @@ approximate.
 `bash scripts/check_claims.sh` → OK. No Rust source files were changed.
 
 Closes #87
+
+---
+
+## 2026-12-02 — docs/readme-example-targets-139 (Issue #139)
+
+### Changes
+
+**README.md** — Updated the Architecture section to list all nine example target contracts.
+
+- Expanded the directory tree to show all target contract directories with one-line descriptions.
+- Added a new "Example Target Contracts" table (before the Proposal Lifecycle subsection) with one row per target listing: contract name, path (linked to source), what it demonstrates, feature flags available, and whether it is an anti-example.
+- Contracts listed: `example-target`, `counter-target`, `admin-target`, `migration-target`, `token-target`, `feature-add-target`, `storage-preserve-target`, `triple-target`, and `bad-target`.
+
+### Why
+
+As new example targets were added (counter, token, admin, migration, feature-add, storage-preserve, triple, bad), contributors had no single place to discover them. The table makes each contract's purpose, feature flags, and source location immediately visible.
+
+### Test results
+
+`bash scripts/check_claims.sh` → OK. No Rust source files were changed.
+
+Closes #139

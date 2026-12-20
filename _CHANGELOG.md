@@ -1241,3 +1241,31 @@ The same state/time checks were written inline (and slightly differently) in `ca
 - `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
 
 Closes #210
+
+---
+
+## 2026-12-20 — refactor/governance-storage-helpers (Issue #214)
+
+### Changes
+
+**contracts/upgrade-manager/src/governance.rs** — Unified all storage access behind generic private helpers so every persisted entry follows one documented pattern.
+
+- Added `save_instance(env, key, value)` / `load_instance(env, key, not_found)` / `load_instance_opt(env, key)` for instance-storage entries (bounds: `IntoVal<Env, Val>` on writes, `TryFromVal<Env, Val>` on reads).
+- Added `save_persistent(env, key, value)` / `load_persistent(env, key, not_found, extend_on_read)` / `load_persistent_opt(env, key)` for persistent-storage entries; the write path always bumps `PERSISTENT_TTL_BUMP` and the read path bumps only when the caller asks (proposal reads do, delegation reads do not — matching previous behavior).
+- Refactored `load_config`/`save_config`, `load_admin`/`save_admin`, `load_proposal`/`save_proposal`, `record_vote`, `load_delegation`/`save_delegation`, `delegation_count`, `increment_delegation_count`, `decrement_delegation_count`, `next_proposal_id` and the `LastProposalLedger` rate-limit read/write in `create_proposal` to call the helpers, removing every inline `set`/`get`/`extend_ttl` triple from the module.
+- Documented the shared pattern in a module-header comment so future keys follow it.
+
+### Why
+
+Each `DataKey` variant previously carried its own hand-rolled `set` + `extend_ttl` (or `get` + optional `extend_ttl`) pair, so the TTL policy lived in ~10 places and could drift per key — exactly the kind of divergence that turns into expired storage entries. A generic helper is practical here: values only need `IntoVal`/`TryFromVal`, which every stored type (`Config`, `Address`, `Proposal`, `bool`, `u32`, `u64`) already satisfies, so no `ContractType`-bound workaround was required. Behavior is byte-for-byte unchanged: same keys, same values, same TTL bump constants, same error mapping.
+
+**BREAKING** — none. Public signatures, storage layout and TTL constants are unchanged; `lib.rs`, `types.rs` and `timelock.rs` are untouched.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass (no warnings).
+- `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass (includes the TTL assertions in `test_ttl_extended_on_write_and_read`).
+- `cargo build --target wasm32v1-none --release --manifest-path contracts/upgrade-manager/Cargo.toml` → pass.
+
+Closes #214

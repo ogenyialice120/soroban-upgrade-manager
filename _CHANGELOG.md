@@ -1122,3 +1122,40 @@ this invariant. The new test proves the host enforces it in the mock environment
 --all-targets -- -D warnings` clean; `cargo test --workspace` → 107 passed, 0 failed.
 
 Closes #71
+
+---
+
+## 2026-12-20 — docs/improve-security-md-204 (Issue #204)
+
+### Changes
+
+**SECURITY.md** — Extended with four new sections while keeping all existing
+content (how to report, what to include, response timeline, scope, disclaimer).
+
+- **Before reporting:** Instructs reporters to check
+  `README.md — Security Model & Limitations` before filing a report. Known
+  limitations are design choices, not vulnerabilities.
+- **What is in scope:** Explicitly lists the four source files and test suite
+  that are in scope, and calls out `example-target/` and off-chain tooling as
+  out of scope.
+- **Examples of valid reports:** Six concrete examples — auth bypass, integer
+  overflow, reentrancy, storage key collision, proposal state machine bypass,
+  and `initialize` front-running.
+- **Examples of invalid reports:** Lists every known limitation from
+  `README.md — Security Model & Limitations` with a brief explanation and a
+  cross-reference, so reporters can distinguish known limitations from real
+  bugs. Includes a link to `docs/trust-assumptions.md` for the sybil-resistance
+  entry.
+
+**Why:** The original SECURITY.md covered the reporting process but gave
+reporters no way to tell whether their finding was already known. Without scope
+guidance, reporters waste effort on out-of-scope targets. Without examples,
+reporters cannot calibrate what constitutes a real vulnerability. The additions
+help reporters self-triage and preserve maintainer capacity for genuine bugs.
+
+**BREAKING:** None — documentation only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK. No Rust source files
+changed.
+
+Closes #204

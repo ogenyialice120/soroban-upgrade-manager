@@ -696,3 +696,29 @@ why, and what to update, with concrete before/after examples.
 **Test results:** `bash scripts/check_claims.sh` → OK. (Documentation only; no
 contract source or test changes.)
 
+
+---
+
+## 2026-12-20 — fix/clear-error-messages
+
+### Changes
+
+**scripts/build_fixtures.sh** — Added error handling, prerequisite checks, and color-coded output:
+- Color variables (`RED`, `GREEN`, `NC`) with TTY detection: colors are suppressed when stdout is not a terminal.
+- Error trap: `trap 'printf "Error on line $LINENO"' ERR` — prints the failing line number on any unexpected exit.
+- Prerequisite check for `cargo`: prints an actionable install message and exits 1 if cargo is not found.
+- File existence check for `$MANIFEST` before attempting to build: prints the missing path and exits 1.
+- Final "Done." message in green via `printf`.
+- Replaced all `echo` calls with `printf` for shellcheck compatibility.
+
+**scripts/check_claims.sh** — Added error handling, prerequisite checks, and color-coded output:
+- Same color variable + TTY detection pattern as above.
+- Same error trap.
+- Prerequisite check for `grep`: prints a message and exits 1 if grep is not found.
+- All `ERROR:` messages now print in red via `printf`.
+- Final success message in green, failure message in red.
+- Added `# shellcheck disable` directives for SC2004 and SC2016 on the two pre-existing style warnings that were already present in the original script.
+
+**Why:** Both scripts used `set -euo pipefail` which exits on first error but gave no context about what failed or why. The error trap pinpoints the failing line number. Prerequisite checks provide actionable messages when required tools are missing. Color output makes success and failure immediately visible. Both scripts still pass shellcheck and `bash scripts/check_claims.sh` exits 0.
+
+**Test results:** `shellcheck scripts/build_fixtures.sh` → clean. `shellcheck scripts/check_claims.sh` → clean. `bash scripts/check_claims.sh` → `OK: All claims audit checks passed.`

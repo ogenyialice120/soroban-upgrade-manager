@@ -628,6 +628,27 @@ New fixtures can now be uploaded in the test host via `upload_contract_wasm` (ve
 
 **Test results:** `cargo fmt --all` clean; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes; `cargo build --target wasm32v1-none --release --manifest-path contracts/counter-target/Cargo.toml` succeeds. (Validated against existing patterns; `cargo` not available in this environment to run commands directly.)
 
+## 2026-12-01 — feature/client-examples-readme (closes #187)
+
+### Changes
+
+**client/README.md** (new file) — Documentation for all client examples in the `client/` directory.
+
+- Table of contents covering directory layout, prerequisites, environment variables, and each script.
+- **Environment variables table:** `RPC_URL`, `NETWORK_PASSPHRASE`, `CONTRACT_ID`, `SECRET_KEY`, `PROPOSAL_ID` — with which scripts use each one.
+- **finalize.js section:** purpose, prerequisites, how to run, and a table of error codes (`VotingStillActive`, `VotingClosed`, `ProposalNotFound`).
+- **execute.js section:** purpose, prerequisites, how to run, and a table of error codes (`TimelockNotExpired`, `NotQueued`, `ProposalNotFound`).
+- **TypeScript bindings section:** brief note pointing to the Stellar SDK contract client generator.
+- **Error codes summary table:** the five most common codes with names and triggers, linking to the full table in `README.md`.
+
+**Why:** The `client/` directory holds multiple examples (scripts, bindings) with different setup requirements. Without a README, users must read each script individually to find the right env vars and understand what errors to expect. This README provides a single entry point for all client examples.
+
+**BREAKING:** None. New file only.
+
+**Test results:** `bash scripts/check_claims.sh` → OK (no test.rs changes).
+
+---
+
 ## 2026-11-18 — feature/bad-target-anti-example (PR #136)
 
 ### Changes

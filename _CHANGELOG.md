@@ -1296,3 +1296,17 @@ Closes #214
 - `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
 
 Closes #209
+
+---
+
+## 2026-07-14 — fix/ci-cache-key-toolchain
+
+### Changes
+
+**.github/workflows/ci.yml** — added `1.88.0` (pinned toolchain) and `wasm32v1-none` (WASM target) to the `build-and-test` job cache key; added `1.88.0` to the `msrv` job cache key. Updated `restore-keys` to match.
+
+**Why:** The old cache key included only `runner.os` and `Cargo.lock` hash. A toolchain version bump would not invalidate the cache, potentially causing a stale-cache hit with incompatible artifacts. Including the toolchain version makes the cache-invalidation dependency explicit.
+
+**Test results:** CI configuration change only; no Rust code changed.
+
+Closes #145

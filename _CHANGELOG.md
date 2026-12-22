@@ -1299,32 +1299,14 @@ Closes #209
 
 ---
 
-## 2026-12-22 — feature/add-configurable-target-142
+## 2026-07-14 — fix/ci-cache-key-toolchain
 
 ### Changes
 
-**contracts/configurable-target/Cargo.toml** — New file. Package `configurable-target`, `cdylib + rlib`, depends on `soroban-sdk` workspace, dev-dependency `soroban-sdk/testutils`, `v2` and `testutils` feature flags.
+**.github/workflows/ci.yml** — added `1.88.0` (pinned toolchain) and `wasm32v1-none` (WASM target) to the `build-and-test` job cache key; added `1.88.0` to the `msrv` job cache key. Updated `restore-keys` to match.
 
-**contracts/configurable-target/src/lib.rs** — New file. Example target demonstrating that instance storage survives `update_current_contract_wasm`:
-- `__constructor(env, manager)` — stores manager address in instance storage at deploy time.
-- `set_value(env, value: u32)` — requires manager auth, stores `value` under `symbol_short!("value")` in instance storage.
-- `get_value(env) -> u32` — returns the stored value (defaults to 0).
-- `upgrade(env, new_wasm_hash)` — requires manager auth, calls `env.deployer().update_current_contract_wasm(new_wasm_hash)`.
-- With `--features v2`: `get_value_doubled(env) -> u32` returns the stored value × 2. Both versions read the same instance-storage key.
-- Test `test_stored_value_survives_upgrade_and_v2_doubles_it` — deploys v1, calls `set_value(42)`, upgrades to v2 (built at test time via `cargo build --features v2 --target wasm32v1-none --release`), verifies `get_value() == 42` (value survived), then calls `get_value_doubled()` via `env.invoke_contract` (the v2-only method is not on the v1 typed client) and verifies it returns 84.
+**Why:** The old cache key included only `runner.os` and `Cargo.lock` hash. A toolchain version bump would not invalidate the cache, potentially causing a stale-cache hit with incompatible artifacts. Including the toolchain version makes the cache-invalidation dependency explicit.
 
-**Cargo.toml** (workspace root) — Added `contracts/configurable-target` to workspace `members`.
+**Test results:** CI configuration change only; no Rust code changed.
 
-**_CHANGELOG.md** — This entry.
-
-**Why:** No existing example target demonstrates that configurable parameters set after deployment survive an upgrade. Instance storage is preserved by `update_current_contract_wasm`; this contract proves it end-to-end. The test uses `env.invoke_contract` to call the v2-only `get_value_doubled` because the typed client is generated from the v1 compilation and does not include that method.
-
-**BREAKING:** None.
-
-### Test results
-
-- `cargo fmt --all -- --check` → pass.
-- `cargo clippy --workspace --all-targets -- -D warnings` → pass.
-- `cargo test --workspace` → pass (including `test_stored_value_survives_upgrade_and_v2_doubles_it`).
-
-Closes #142
+Closes #145

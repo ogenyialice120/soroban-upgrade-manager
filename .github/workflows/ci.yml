@@ -42,8 +42,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-1.88.0-wasm32v1-none-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-1.88.0-wasm32v1-none-
             ${{ runner.os }}-cargo-
 
       - name: Check formatting
@@ -89,8 +90,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-msrv-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-msrv-cargo-1.88.0-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-msrv-cargo-1.88.0-
             ${{ runner.os }}-msrv-cargo-
 
       - name: Build (MSRV)

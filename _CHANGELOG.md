@@ -1296,3 +1296,34 @@ Closes #214
 - `cargo test --workspace` → pass: `soroban-upgrade-manager` lib 159 passed / 0 failed, doctests 1 passed / 0 failed, all target-crate suites pass.
 
 Closes #209
+
+---
+
+## 2026-12-22 — feature/add-history-target-144
+
+### Changes
+
+**contracts/history-target/Cargo.toml** — New file. Package `history-target`, `cdylib + rlib`, depends on `soroban-sdk` workspace, dev-dependency `soroban-sdk/testutils`, `testutils` feature flag.
+
+**contracts/history-target/src/lib.rs** — New file. Example target that records every upgrade's new WASM hash in a persistent on-chain log:
+- `__constructor(env, manager)` — stores manager address in instance storage at deploy time.
+- `upgrade(env, new_wasm_hash)` — loads manager, calls `manager.require_auth()`, appends `new_wasm_hash` to a `Vec<BytesN<32>>` in persistent storage, then calls `env.deployer().update_current_contract_wasm(new_wasm_hash)`. Persistent storage survives `update_current_contract_wasm`, so the log remains readable after each upgrade.
+- `get_upgrade_history(env) -> Vec<BytesN<32>>` — returns the full history log (empty vec if no upgrades have occurred).
+- Test `test_upgrade_history_is_recorded` — deploys, upgrades once with an empty-bytes placeholder hash, asserts `get_upgrade_history().len() == 1` and the entry matches the uploaded hash.
+- Test `test_upgrade_history_accumulates_multiple_entries` — upgrades twice with the same placeholder hash and asserts the history contains two entries, proving the Vec accumulates one entry per `upgrade()` call.
+
+**Cargo.toml** (workspace root) — Added `contracts/history-target` to workspace `members`.
+
+**_CHANGELOG.md** — This entry.
+
+**Why:** No existing target keeps an on-chain log of its upgrade history. This contract demonstrates that persistent storage is unaffected by `update_current_contract_wasm`, making it suitable for an audit trail. The two tests prove both single-entry recording and multi-entry accumulation. The placeholder hash (`Bytes::new`) is used because the Soroban test host only accepts valid WASM bytes, and the goal of these tests is to verify storage behaviour, not WASM loading.
+
+**BREAKING:** None.
+
+### Test results
+
+- `cargo fmt --all -- --check` → pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` → pass.
+- `cargo test --workspace` → pass (all tests including `test_upgrade_history_is_recorded` and `test_upgrade_history_accumulates_multiple_entries`).
+
+Closes #144

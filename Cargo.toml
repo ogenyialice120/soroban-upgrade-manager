@@ -8,6 +8,7 @@ members = [
     "contracts/admin-target",
     "contracts/migration-target",
     "contracts/pausable-target",
+    "contracts/auth-target",
 ]
 
 [workspace.package]

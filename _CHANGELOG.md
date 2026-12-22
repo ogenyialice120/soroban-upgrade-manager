@@ -1299,32 +1299,14 @@ Closes #209
 
 ---
 
-## 2026-12-22 — feature/add-auth-target-143
+## 2026-07-14 — fix/ci-cache-key-toolchain
 
 ### Changes
 
-**contracts/auth-target/Cargo.toml** — New file. Package `auth-target`, `cdylib + rlib`, depends on `soroban-sdk` workspace, dev-dependency `soroban-sdk/testutils`, `testutils` feature flag.
+**.github/workflows/ci.yml** — added `1.88.0` (pinned toolchain) and `wasm32v1-none` (WASM target) to the `build-and-test` job cache key; added `1.88.0` to the `msrv` job cache key. Updated `restore-keys` to match.
 
-**contracts/auth-target/src/lib.rs** — New file. Example target demonstrating `require_auth` for a sensitive operation beyond `upgrade()`:
-- `__constructor(env, manager)` — stores manager address in instance storage at deploy time; no auth required (manager is a contract address).
-- `sensitive_action(env)` — loads manager, calls `manager.require_auth()`, then increments a persistent action counter. Demonstrates that any manager-gated operation uses the same load-then-require_auth pattern as `upgrade()`.
-- `get_action_count(env) -> u32` — returns the number of times `sensitive_action` was successfully called.
-- `upgrade(env, new_wasm_hash)` — loads manager, calls `manager.require_auth()`, then calls `env.deployer().update_current_contract_wasm(new_wasm_hash)`.
-- Test `test_sensitive_action_requires_manager_auth` — deploys without `mock_all_auths` and asserts `try_sensitive_action()` returns an error, proving auth enforcement.
-- Test `test_sensitive_action_succeeds_with_manager_auth` — uses `mock_all_auths`, calls `sensitive_action` twice, verifies counter increments to 1 then 2.
+**Why:** The old cache key included only `runner.os` and `Cargo.lock` hash. A toolchain version bump would not invalidate the cache, potentially causing a stale-cache hit with incompatible artifacts. Including the toolchain version makes the cache-invalidation dependency explicit.
 
-**Cargo.toml** (workspace root) — Added `contracts/auth-target` to workspace `members`.
+**Test results:** CI configuration change only; no Rust code changed.
 
-**_CHANGELOG.md** — This entry.
-
-**Why:** The existing `example-target` only requires manager auth for `upgrade()`. This contract shows the identical auth pattern applied to any sensitive operation (`sensitive_action`), so contributors can see that `require_auth` is not upgrade-specific. The failing-auth test uses a real `Env::default()` (no `mock_all_auths`) to prove the guard actually fires, following `test_real_example_target_upgrade_rejects_non_manager` as the established pattern.
-
-**BREAKING:** None.
-
-### Test results
-
-- `cargo fmt --all -- --check` → pass.
-- `cargo clippy --workspace --all-targets -- -D warnings` → pass.
-- `cargo test --workspace` → pass (all tests including `test_sensitive_action_requires_manager_auth` and `test_sensitive_action_succeeds_with_manager_auth`).
-
-Closes #143
+Closes #145
